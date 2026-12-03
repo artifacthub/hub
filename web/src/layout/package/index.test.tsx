@@ -1,6 +1,7 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { vi } from 'vitest';
 
 const mockOutletContextData = {
@@ -31,6 +32,7 @@ vi.mock('react-router', async () => {
 import { BrowserRouter as Router } from 'react-router-dom';
 
 import API from '../../api';
+import { TRACK_VIEW_DWELL_MS } from '../../hooks/useTrackView';
 import { ErrorKind, Package, SearchResults } from '../../types';
 import { prepareQueryString } from '../../utils/prepareQueryString';
 import PackageView from './index';
@@ -121,23 +123,107 @@ describe('Package index', () => {
       expect(await screen.findAllByText('Pretty name')).toHaveLength(2);
     });
 
-    it('calls track view', async () => {
-      const mockPackage = getMockPackage('19');
-      vi.mocked(API).getPackage.mockResolvedValue(mockPackage);
+    it('calls track view after visible dwell', async () => {
+      vi.useFakeTimers({
+        now: fixedDate,
+        toFake: ['Date', 'setTimeout', 'clearTimeout'],
+      });
+      try {
+        const mockPackage = getMockPackage('19');
+        vi.mocked(API).getPackage.mockResolvedValue(mockPackage);
+        vi.mocked(API).trackView.mockResolvedValue(null);
 
-      render(
-        <Router>
-          <PackageView />
-        </Router>
-      );
+        render(
+          <Router>
+            <PackageView />
+          </Router>
+        );
 
-      await waitFor(() => {
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
         expect(API.getPackage).toHaveBeenCalledTimes(1);
+        expect(screen.getAllByText('Pretty name')).toHaveLength(4);
+
+        // Not called immediately before dwell completes
+        expect(API.trackView).not.toHaveBeenCalled();
+
+        act(() => {
+          vi.advanceTimersByTime(TRACK_VIEW_DWELL_MS - 1);
+        });
+        expect(API.trackView).not.toHaveBeenCalled();
+
+        act(() => {
+          vi.advanceTimersByTime(1);
+        });
         expect(API.trackView).toHaveBeenCalledTimes(1);
         expect(API.trackView).toHaveBeenCalledWith('id', '1.0.0');
-      });
+      } finally {
+        vi.useFakeTimers({
+          now: fixedDate,
+          toFake: ['Date'],
+        });
+      }
+    });
 
-      expect(await screen.findAllByText('Pretty name')).toHaveLength(4);
+    it('cancels stale fetch and does not track stale package version', async () => {
+      vi.useFakeTimers({
+        now: fixedDate,
+        toFake: ['Date', 'setTimeout', 'clearTimeout'],
+      });
+      try {
+        let resolveFirst!: (pkg: Package) => void;
+        const firstPromise = new Promise<Package>((resolve) => {
+          resolveFirst = resolve;
+        });
+        const firstPkg = { ...getMockPackage('19'), version: '1.0.0' };
+        const secondPkg = { ...getMockPackage('19'), version: '2.0.0' };
+
+        vi.mocked(API).getPackage.mockReturnValueOnce(firstPromise).mockResolvedValueOnce(secondPkg);
+        vi.mocked(API).trackView.mockResolvedValue(null);
+
+        const memoryRouter = createMemoryRouter(
+          [
+            {
+              path: '/packages/:repositoryKind/:repositoryName/:packageName/:version',
+              element: <PackageView />,
+            },
+          ],
+          { initialEntries: ['/packages/helm/repo/pkg/1.0.0'] }
+        );
+
+        render(<RouterProvider router={memoryRouter} />);
+        expect(API.getPackage).toHaveBeenCalledTimes(1);
+
+        // Navigate to 2.0.0 before 1.0.0 resolves
+        await act(async () => {
+          await memoryRouter.navigate('/packages/helm/repo/pkg/2.0.0');
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(API.getPackage).toHaveBeenCalledTimes(2);
+
+        // Resolve stale 1.0.0 fetch after 2.0.0 has already resolved
+        await act(async () => {
+          resolveFirst(firstPkg);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        act(() => {
+          vi.advanceTimersByTime(TRACK_VIEW_DWELL_MS);
+        });
+
+        expect(API.trackView).toHaveBeenCalledTimes(1);
+        expect(API.trackView).toHaveBeenCalledWith('id', '2.0.0');
+      } finally {
+        vi.useFakeTimers({
+          now: fixedDate,
+          toFake: ['Date'],
+        });
+      }
     });
 
     it('calls getViews', async () => {

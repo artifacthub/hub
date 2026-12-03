@@ -13,6 +13,7 @@ import { Link, useLocation, useNavigate, useOutletContext, useParams, useSearchP
 
 import API from '../../api';
 import useBreakpointDetect from '../../hooks/useBreakpointDetect';
+import useTrackView from '../../hooks/useTrackView';
 import {
   Banner as IBanner,
   ContentDefaultModalItem,
@@ -102,9 +103,12 @@ const PackageView = () => {
   const [currentPkgId, setCurrentPkgId] = useState<null | string>(null);
   const [relatedPackages, setRelatedPackages] = useState<Package[] | undefined>(undefined);
   const [viewsStats, setViewsStats] = useState<PackageViewsStats | undefined>();
+  const [trackedPackage, setTrackedPackage] = useState<{ packageId: string; version: string } | null>(null);
   const [banner, setBanner] = useState<IBanner | null>(null);
   const fromStarredPage = location.state && location.state.fromStarredPage;
   const { setIsLoading } = useOutletContext() as OutletContext;
+
+  useTrackView(trackedPackage?.packageId, trackedPackage?.version);
 
   useLayoutEffect(() => {
     const updateRelatedPosition = () => {
@@ -170,15 +174,12 @@ const PackageView = () => {
     }
   }, [currentPkgId]);
 
-  function trackView(pkgID: string, version: string) {
-    void Promise.resolve(API.trackView(pkgID, version)).catch(() => {
-      // Do not do anything
-    });
-  }
-
-  async function getViewsStats(pkgID: string) {
+  async function getViewsStats(pkgID: string, isCancelled: () => boolean) {
     try {
-      setViewsStats(await API.getViews(pkgID));
+      const stats = await API.getViews(pkgID);
+      if (!isCancelled()) {
+        setViewsStats(stats);
+      }
     } catch {
       // Don't display any error if API request fails
     }
@@ -191,7 +192,7 @@ const PackageView = () => {
     setRelatedPosition(undefined);
   }, []);
 
-  async function fetchPackageDetail() {
+  async function fetchPackageDetail(isCancelled: () => boolean) {
     try {
       setRelatedPosition(null);
       const detailPkg = await API.getPackage({
@@ -200,15 +201,17 @@ const PackageView = () => {
         repositoryKind: repositoryKind!,
         repositoryName: repositoryName!,
       });
+      if (isCancelled()) return;
       const metaTitle = `${detailPkg.normalizedName} ${detailPkg.version} · ${
         detailPkg.repository.userAlias || detailPkg.repository.organizationName
       }/${detailPkg.repository.name}`;
       updateMetaIndex(metaTitle, detailPkg.description);
       setDetail(detailPkg);
-      // Track view
-      trackView(detailPkg.packageId, detailPkg.version!);
+      if (detailPkg.packageId && detailPkg.version) {
+        setTrackedPackage({ packageId: detailPkg.packageId, version: detailPkg.version });
+      }
       // Get pkg views stats
-      getViewsStats(detailPkg.packageId);
+      getViewsStats(detailPkg.packageId, isCancelled);
       if (currentHash) {
         setCurrentHash(undefined);
       }
@@ -226,6 +229,7 @@ const PackageView = () => {
       }
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } catch (err: any) {
+      if (isCancelled()) return;
       if (err.kind === ErrorKind.NotFound) {
         setApiError(
           <>
@@ -258,15 +262,21 @@ const PackageView = () => {
         setApiError(err.message);
       }
       setDetail(null);
+      setTrackedPackage(null);
       stopPkgLoading();
       setRelatedPosition(undefined);
     }
   }
 
   useEffect(() => {
+    let cancelled = false;
     setIsLoadingPackage(true);
     setIsLoading(true);
-    fetchPackageDetail();
+    setTrackedPackage(null);
+    fetchPackageDetail(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, [packageName, version, repositoryName, repositoryKind]);
 
   useEffect(() => {

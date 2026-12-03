@@ -1653,6 +1653,9 @@ func TestTrackView(t *testing.T) {
 		t.Parallel()
 		w := httptest.NewRecorder()
 		r, _ := httpw.NewRequest("POST", "/", nil)
+		r.RemoteAddr = "198.51.100.10:12345"
+		r.Header.Set("User-Agent", "Mozilla/5.0")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
 		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 
 		hw := newHandlersWrapper()
@@ -1662,6 +1665,7 @@ func TestTrackView(t *testing.T) {
 		defer resp.Body.Close()
 
 		assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+		assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 		hw.assertExpectations(t)
 	})
 
@@ -1669,6 +1673,7 @@ func TestTrackView(t *testing.T) {
 		t.Parallel()
 		w := httptest.NewRecorder()
 		r, _ := httpw.NewRequest("POST", "/", nil)
+		r.RemoteAddr = "198.51.100.10:12345"
 		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 
 		hw := newHandlersWrapper()
@@ -1678,6 +1683,88 @@ func TestTrackView(t *testing.T) {
 		defer resp.Body.Close()
 
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+		hw.assertExpectations(t)
+	})
+
+	t.Run("invalid input rejected before tracker", func(t *testing.T) {
+		t.Parallel()
+		badRctx := &chi.Context{
+			URLParams: chi.RouteParams{
+				Keys:   []string{"packageID", "version"},
+				Values: []string{packageID, "1.0.0\x00bad"},
+			},
+		}
+		w := httptest.NewRecorder()
+		r, _ := httpw.NewRequest("POST", "/", nil)
+		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, badRctx))
+
+		hw := newHandlersWrapper()
+		hw.h.TrackView(w, r)
+		resp := w.Result()
+		defer resp.Body.Close()
+
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+		hw.assertExpectations(t)
+	})
+
+	t.Run("tracker overflow returns 204 silently", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		r, _ := httpw.NewRequest("POST", "/", nil)
+		r.RemoteAddr = "198.51.100.10:12345"
+		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+
+		hw := newHandlersWrapper()
+		hw.vt.On("TrackView", packageID, version).Return(hub.ErrViewsTrackerOverflow)
+		hw.h.TrackView(w, r)
+		resp := w.Result()
+		defer resp.Body.Close()
+
+		assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+		assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+		hw.assertExpectations(t)
+	})
+
+	t.Run("suppresses bot UA, cross-site, and duplicate views silently", func(t *testing.T) {
+		t.Parallel()
+		hw := newHandlersWrapper()
+
+		// Bot UA suppressed
+		w1 := httptest.NewRecorder()
+		r1, _ := httpw.NewRequest("POST", "/", nil)
+		r1.RemoteAddr = "198.51.100.12:12345"
+		r1.Header.Set("User-Agent", "GPTBot/1.0")
+		r1 = r1.WithContext(context.WithValue(r1.Context(), chi.RouteCtxKey, rctx))
+		hw.h.TrackView(w1, r1)
+		assert.Equal(t, http.StatusNoContent, w1.Result().StatusCode)
+		assert.Equal(t, "no-store", w1.Result().Header.Get("Cache-Control"))
+
+		// Cross-site suppressed
+		w2 := httptest.NewRecorder()
+		r2, _ := httpw.NewRequest("POST", "/", nil)
+		r2.RemoteAddr = "198.51.100.13:12345"
+		r2.Header.Set("User-Agent", "Mozilla/5.0")
+		r2.Header.Set("Sec-Fetch-Site", "cross-site")
+		r2 = r2.WithContext(context.WithValue(r2.Context(), chi.RouteCtxKey, rctx))
+		hw.h.TrackView(w2, r2)
+		assert.Equal(t, http.StatusNoContent, w2.Result().StatusCode)
+		assert.Equal(t, "no-store", w2.Result().Header.Get("Cache-Control"))
+
+		// First valid view tracked, immediate repeat from same client suppressed
+		hw.vt.On("TrackView", packageID, version).Return(nil).Once()
+		for range 2 {
+			w := httptest.NewRecorder()
+			r, _ := httpw.NewRequest("POST", "/", nil)
+			r.RemoteAddr = "198.51.100.14:12345"
+			r.Header.Set("User-Agent", "Mozilla/5.0")
+			r.Header.Set("Sec-Fetch-Site", "same-origin")
+			r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+			hw.h.TrackView(w, r)
+			assert.Equal(t, http.StatusNoContent, w.Result().StatusCode)
+			assert.Equal(t, "no-store", w.Result().Header.Get("Cache-Control"))
+		}
+
 		hw.assertExpectations(t)
 	})
 }
@@ -2259,6 +2346,7 @@ func newHandlersWrapper() *handlersWrapper {
 	hc := &tests.HTTPClientMock{}
 	op := &oci.PullerMock{}
 	vt := &pkg.ViewsTrackerMock{}
+	h := NewHandlers(pm, rm, cfg, hc, op, vt)
 
 	return &handlersWrapper{
 		pm: pm,
@@ -2266,7 +2354,7 @@ func newHandlersWrapper() *handlersWrapper {
 		hc: hc,
 		op: op,
 		vt: vt,
-		h:  NewHandlers(pm, rm, cfg, hc, op, vt),
+		h:  h,
 	}
 }
 
@@ -2275,4 +2363,5 @@ func (hw *handlersWrapper) assertExpectations(t *testing.T) {
 	hw.rm.AssertExpectations(t)
 	hw.hc.AssertExpectations(t)
 	hw.op.AssertExpectations(t)
+	hw.vt.AssertExpectations(t)
 }

@@ -18,6 +18,10 @@ var (
 	// this message to tell this error apart from a 429 sent by a CDN or proxy
 	// (TOO_MANY_ATTEMPTS_MESSAGE in web/src/api/index.ts).
 	ErrTooManyAttempts = errors.New("too many attempts, please try again later")
+
+	// ErrViewsTrackerOverflow indicates that the views tracker pending map has
+	// reached its maximum capacity and the view was dropped.
+	ErrViewsTrackerOverflow = errors.New("views tracker pending capacity exceeded")
 )
 
 // TooManyAttemptsError provides some details about an ErrTooManyAttempts error.
