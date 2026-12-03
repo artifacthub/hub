@@ -71,6 +71,7 @@ interface FetchOptions {
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   body?: any;
+  keepalive?: boolean;
 }
 
 interface APIFetchProps {
@@ -967,9 +968,10 @@ class API_CLASS {
 
   public trackView(packageId: string, version: string): Promise<null> {
     return this.apiFetch({
-      url: `${this.API_BASE_URL}/packages/${packageId}/${version}/views`,
+      url: `${this.API_BASE_URL}/packages/${encodeURIComponent(packageId)}/${encodeURIComponent(version)}/views`,
       opts: {
         method: 'POST',
+        keepalive: true,
       },
     });
   }

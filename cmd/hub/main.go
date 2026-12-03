@@ -149,19 +149,20 @@ func main() {
 	wg.Add(1)
 	go notificationsDispatcher.Run(ctx, &wg)
 
-	// Shutdown server gracefully when SIGINT or SIGTERM signal is received
+	// Shutdown server gracefully when SIGINT or SIGTERM signal is received.
+	// Drain in-flight HTTP requests before stopping background workers so late
+	// package views are captured in the final ViewsTracker flush.
 	shutdown := make(chan os.Signal, 1)
 	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
 	<-shutdown
 	log.Info().Msg("hub server shutting down..")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.GetDuration("server.shutdownTimeout"))
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Error().Err(err).Msg("hub server shutdown failed")
+	}
 	stop()
 	wg.Wait()
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.GetDuration("server.shutdownTimeout"))
-	defer cancel()
-	if err := srv.Shutdown(ctx); err != nil {
-		log.Error().Err(err).Msg("hub server shutdown failed")
-		return
-	}
 	log.Info().Msg("hub server stopped")
 }
 

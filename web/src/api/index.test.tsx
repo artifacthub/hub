@@ -1779,11 +1779,12 @@ describe('API', () => {
       it('success', async () => {
         mockNoContentResponse();
 
-        const response = await API.trackView('pkgID', '1.0.0');
+        const response = await API.trackView('pkgID', '1.0.0+build.1');
 
         expect(fetchMock).toHaveBeenCalledTimes(1);
-        expect(fetchMock.mock.calls[0][0]).toEqual('/api/v1/packages/pkgID/1.0.0/views');
+        expect(fetchMock.mock.calls[0][0]).toEqual('/api/v1/packages/pkgID/1.0.0%2Bbuild.1/views');
         expect(fetchMock.mock.calls[0][1]!.method).toBe('POST');
+        expect(fetchMock.mock.calls[0][1]!.keepalive).toBe(true);
         expect(response).toBe('');
       });
     });

@@ -6,8 +6,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/artifacthub/hub/internal/handlers/apikey"
@@ -44,8 +46,16 @@ const WebhooksHTTPClientTimeout = 60 * time.Second
 // uuidRE is the regex pattern for matching UUID path parameters.
 const uuidRE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
+// defaultRobotsTxt is served when no built robots.txt file is found on disk.
+const defaultRobotsTxt = "User-agent: *\nDisallow: /api/v1/packages/*/*/views$\n"
+
 // xForwardedFor is the key for the X-Forwarded-For header.
 var xForwardedFor = http.CanonicalHeaderKey("X-Forwarded-For")
+
+var (
+	metricsOnce        sync.Once
+	httpRequestMetrics *Metrics
+)
 
 // Services is a wrapper around several internal services used by the handlers.
 type Services struct {
@@ -125,20 +135,23 @@ func Setup(ctx context.Context, cfg *viper.Viper, svc *Services) (*Handlers, err
 	return h, nil
 }
 
-// setupMetrics creates and registers some metrics
+// setupMetrics creates and registers some metrics once per process.
 func setupMetrics() *Metrics {
-	// Requests duration
-	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name: "http_request_duration",
-		Help: "Duration of the http requests processed.",
-	},
-		[]string{"status", "method", "path"},
-	)
-	prometheus.MustRegister(duration)
+	metricsOnce.Do(func() {
+		// Requests duration
+		duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "http_request_duration",
+			Help: "Duration of the http requests processed.",
+		},
+			[]string{"status", "method", "path"},
+		)
+		prometheus.MustRegister(duration)
 
-	return &Metrics{
-		duration: duration,
-	}
+		httpRequestMetrics = &Metrics{
+			duration: duration,
+		}
+	})
+	return httpRequestMetrics
 }
 
 // setupRouter initializes the handlers router, defining all routes used within
@@ -292,7 +305,7 @@ func (h *Handlers) setupRouter() {
 			r.Get(fmt.Sprintf("/{packageID:%s}/{version}/values", uuidRE), h.Packages.GetChartValues)
 			r.Get(fmt.Sprintf("/{packageID:%s}/{version}/values-schema", uuidRE), h.Packages.GetValuesSchema)
 			r.Get(fmt.Sprintf("/{packageID:%s}/{version}/templates", uuidRE), h.Packages.GetChartTemplates)
-			r.Post(fmt.Sprintf("/{packageID:%s}/{version}/views", uuidRE), h.Packages.TrackView)
+			r.With(h.Packages.RejectAnyAPIKey).Post(fmt.Sprintf("/{packageID:%s}/{version}/views", uuidRE), h.Packages.TrackView)
 			r.Get(fmt.Sprintf("/{packageID:%s}/views", uuidRE), h.Packages.GetViews)
 			r.Get(fmt.Sprintf("/{packageID:%s}/changelog", uuidRE), h.Packages.GetChangelog)
 		})
@@ -457,6 +470,20 @@ func (h *Handlers) setupRouter() {
 		w.Header().Set("Cache-Control", helpers.BuildCacheControlHeader(5*time.Minute))
 		http.ServeFile(w, r, path.Join(webBuildPath, "manifest.json"))
 	})
+	serveRobotsTxt := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", helpers.BuildCacheControlHeader(10*time.Minute))
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		robotsPath := path.Join(webBuildPath, "robots.txt")
+		if webBuildPath != "" {
+			if info, err := os.Stat(robotsPath); err == nil && !info.IsDir() {
+				http.ServeFile(w, r, robotsPath)
+				return
+			}
+		}
+		http.ServeContent(w, r, "robots.txt", time.Time{}, strings.NewReader(defaultRobotsTxt))
+	}
+	r.Get("/robots.txt", serveRobotsTxt)
+	r.Head("/robots.txt", serveRobotsTxt)
 	r.Get("/artifacthub-widget.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", helpers.BuildCacheControlHeader(5*time.Minute))
 		http.ServeFile(w, r, path.Join(widgetBuildPath, "static/js/artifacthub-widget.js"))
@@ -547,13 +574,26 @@ func realIP(i int) func(next http.Handler) http.Handler {
 			if xff := r.Header.Get(xForwardedFor); xff != "" {
 				ips := strings.Split(xff, ",")
 				if i >= 0 && len(ips) > i {
-					r.RemoteAddr = strings.TrimSpace(ips[i]) + ":"
+					r.RemoteAddr = formatRemoteAddr(ips[i])
 				}
 				if i < 0 && len(ips)+i >= 0 {
-					r.RemoteAddr = strings.TrimSpace(ips[len(ips)+i]) + ":"
+					r.RemoteAddr = formatRemoteAddr(ips[len(ips)+i])
 				}
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// formatRemoteAddr normalizes an X-Forwarded-For entry (IPv4, bare IPv6, or
+// host:port) into net.JoinHostPort(host, "") format so net.SplitHostPort works
+// consistently for both IPv4 and IPv6 addresses.
+func formatRemoteAddr(raw string) string {
+	ip := strings.TrimSpace(raw)
+	if host, _, err := net.SplitHostPort(ip); err == nil {
+		ip = host
+	} else if strings.HasPrefix(ip, "[") && strings.HasSuffix(ip, "]") {
+		ip = ip[1 : len(ip)-1]
+	}
+	return net.JoinHostPort(ip, "")
 }

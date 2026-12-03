@@ -235,8 +235,9 @@ func (m *Manager) GetViewsJSON(ctx context.Context, pkgID string) ([]byte, error
 	}
 
 	// Get package views from database
-	end := time.Now().Format("2006-01-02")
-	start := time.Now().AddDate(0, -1, 0).Format("2006-01-02")
+	now := time.Now().UTC()
+	end := now.Format("2006-01-02")
+	start := now.AddDate(0, -1, 0).Format("2006-01-02")
 	return util.DBQueryJSON(ctx, m.db, getPkgViewsDBQ, pkgID, start, end)
 }
 

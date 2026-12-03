@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/artifacthub/hub/internal/handlers/helpers"
+	"github.com/artifacthub/hub/internal/handlers/user"
 	"github.com/artifacthub/hub/internal/hub"
+	ahpkg "github.com/artifacthub/hub/internal/pkg"
 	"github.com/artifacthub/hub/internal/tracker/source/helm"
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/feeds"
@@ -30,6 +33,10 @@ const (
 	searchDefaultLimit = 20
 )
 
+var (
+	errAPIKeyNotAllowed = errors.New("API key authentication is not allowed for this operation")
+)
+
 // Handlers represents a group of http handlers in charge of handling packages
 // operations.
 type Handlers struct {
@@ -40,6 +47,7 @@ type Handlers struct {
 	hc              hub.HTTPClient
 	op              hub.OCIPuller
 	vt              hub.ViewsTracker
+	viewsGuard      *viewsGuard
 	tmplChangelogMD *template.Template
 }
 
@@ -60,6 +68,7 @@ func NewHandlers(
 		hc:              hc,
 		op:              op,
 		vt:              vt,
+		viewsGuard:      newViewsGuard(defaultViewsGuardLimits()),
 		tmplChangelogMD: setupChangelogMDTmpl(),
 	}
 }
@@ -574,14 +583,92 @@ func (h *Handlers) ToggleStar(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// RejectAnyAPIKey is an http middleware that rejects requests carrying either
+// X-API-KEY-ID or X-API-KEY-SECRET headers.
+func (h *Handlers) RejectAnyAPIKey(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(user.APIKeyIDHeader) != "" || r.Header.Get(user.APIKeySecretHeader) != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			packageViewsRequestsTotal.WithLabelValues(viewsActionSuppressed, viewsReasonAPIKey).Inc()
+			h.logger.Debug().
+				Str("method", "TrackView").
+				Str("action", viewsActionSuppressed).
+				Str("reason", viewsReasonAPIKey).
+				Msg("package view request rejected")
+			helpers.RenderErrorWithCodeJSON(w, errAPIKeyNotAllowed, http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // TrackView is an http handler used to track a view of a given package version.
 func (h *Handlers) TrackView(w http.ResponseWriter, r *http.Request) {
-	packageID := chi.URLParam(r, "packageID")
+	w.Header().Set("Cache-Control", "no-store")
+
+	// Validate and canonicalize input before allocating guard state.
+	// chi extracts params from r.URL.RawPath when non-empty (still percent-encoded),
+	// and from r.URL.Path otherwise (already unescaped by net/http).
+	rawPackageID := chi.URLParam(r, "packageID")
 	version := chi.URLParam(r, "version")
-	if err := h.vt.TrackView(packageID, version); err != nil {
+	if r.URL.RawPath != "" {
+		unescaped, err := url.PathUnescape(version)
+		if err != nil {
+			packageViewsRequestsTotal.WithLabelValues(viewsActionSuppressed, viewsReasonInvalidInput).Inc()
+			helpers.RenderErrorJSON(w, fmt.Errorf("%w: invalid version encoding", hub.ErrInvalidInput))
+			return
+		}
+		version = unescaped
+	}
+	packageID, err := ahpkg.ValidateViewInput(rawPackageID, version)
+	if err != nil {
+		packageViewsRequestsTotal.WithLabelValues(viewsActionSuppressed, viewsReasonInvalidInput).Inc()
 		helpers.RenderErrorJSON(w, err)
 		return
 	}
+
+	// Evaluate request admission and per-client guard
+	if allow, reason := h.viewsGuard.checkHeaders(r); !allow {
+		packageViewsRequestsTotal.WithLabelValues(viewsActionSuppressed, reason).Inc()
+		h.logger.Debug().
+			Str("method", "TrackView").
+			Str("action", viewsActionSuppressed).
+			Str("reason", reason).
+			Msg("package view suppressed")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if allow, reason, clientHashPrefix := h.viewsGuard.checkClient(r.RemoteAddr, packageID, version); !allow {
+		packageViewsRequestsTotal.WithLabelValues(viewsActionSuppressed, reason).Inc()
+		h.logger.Debug().
+			Str("method", "TrackView").
+			Str("action", viewsActionSuppressed).
+			Str("reason", reason).
+			Str("client", clientHashPrefix).
+			Msg("package view suppressed")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	if err := h.vt.TrackView(packageID, version); err != nil {
+		if errors.Is(err, hub.ErrViewsTrackerOverflow) {
+			packageViewsRequestsTotal.WithLabelValues(viewsActionSuppressed, viewsReasonTrackerOverflow).Inc()
+			h.logger.Debug().
+				Str("method", "TrackView").
+				Str("action", viewsActionSuppressed).
+				Str("reason", viewsReasonTrackerOverflow).
+				Msg("package view dropped due to tracker overflow")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if errors.Is(err, hub.ErrInvalidInput) {
+			packageViewsRequestsTotal.WithLabelValues(viewsActionSuppressed, viewsReasonInvalidInput).Inc()
+		}
+		helpers.RenderErrorJSON(w, err)
+		return
+	}
+
+	packageViewsRequestsTotal.WithLabelValues(viewsActionAccepted, viewsReasonOK).Inc()
 	w.WriteHeader(http.StatusNoContent)
 }
 
