@@ -2,8 +2,8 @@ apiVersion: v2
 name: artifact-hub
 description: Artifact Hub is a web-based application that enables finding, installing, and publishing Cloud Native packages.
 type: application
-version: 1.24.1-1
-appVersion: 1.24.0
+version: 1.25.0
+appVersion: 1.25.0
 kubeVersion: ">= 1.19.0-0"
 home: https://artifacthub.io
 icon: https://artifacthub.github.io/helm-charts/logo.png
@@ -50,57 +50,43 @@ dependencies:
 annotations:
   artifacthub.io/changes: |
     - kind: added
-      description: Support for the helm.sh/images annotation in Helm charts
+      description: Support for more Git hosting services (Codeberg, Gitea, Gitee, SourceHut and self-hosted instances)
     - kind: added
-      description: Analytics, data processing and web applications categories
+      description: Support for Git repositories urls under subgroups or custom paths
     - kind: added
-      description: Flag to ignore package versions in ah lint
+      description: Trivy server preflight check and failures circuit breaker in scanner
     - kind: added
-      description: Options to set scanner max image size and temporary directory (chart)
+      description: Option to set extra annotations on db-migrator job (chart)
+    - kind: added
+      description: Option to set Trivy scan cache max size (chart)
+    - kind: added
+      description: Options to set Trivy liveness and readiness probes (chart)
     - kind: changed
-      description: Replace packages category classifier
+      description: Leave snapshots pending when Trivy server is unavailable
     - kind: changed
-      description: Scanner now pulls images itself and passes them to Trivy
+      description: Clear Trivy scan cache on startup when Trivy version changes (chart)
     - kind: changed
-      description: Skip images over the max size allowed in scanner
+      description: Limit the size of the files read from Git repositories
     - kind: changed
-      description: Keep previous security report when scanning a snapshot fails
-    - kind: changed
-      description: Skip ignored packages in tracker sources
-    - kind: changed
-      description: Improve ah lint errors for Tekton git versioning
-    - kind: changed
-      description: Clarify official status definition and docs
-    - kind: changed
-      description: Do not retry scanner and tracker jobs when they fail (chart)
-    - kind: changed
-      description: Replace bitnamilegacy/kubectl with rancher/kubectl (chart)
-    - kind: changed
-      description: Tracker image is now based on Alpine
-    - kind: changed
-      description: Bump Alpine to 3.24.3
-    - kind: changed
-      description: Bump Go to 1.27.3
-    - kind: changed
-      description: Bump Trivy to 0.76.2
-    - kind: changed
-      description: Upgrade backend and frontend dependencies
-    - kind: removed
-      description: Support for OLM repositories stored in OCI registries
+      description: Reject package names that could be used to build paths
     - kind: fixed
-      description: Security report crash on CVSS v4.0-only data
+      description: KubeArmor and Gatekeeper install instructions
+    - kind: fixed
+      description: Dead links in the docs
     - kind: security
-      description: Enforce restricted HTTP client on all requests
+      description: Limit authentication attempts per account
+    - kind: security
+      description: Confine repository file reads to the clone
   artifacthub.io/containsSecurityUpdates: "true"
   artifacthub.io/images: |
     - name: db-migrator
-      image: artifacthub/db-migrator:v1.24.0
+      image: artifacthub/db-migrator:v1.25.0
     - name: hub
-      image: artifacthub/hub:v1.24.0
+      image: artifacthub/hub:v1.25.0
     - name: tracker
-      image: artifacthub/tracker:v1.24.0
+      image: artifacthub/tracker:v1.25.0
     - name: scanner
-      image: artifacthub/scanner:v1.24.0
+      image: artifacthub/scanner:v1.25.0
     - name: trivy
       image: aquasec/trivy:0.76.2
   artifacthub.io/links: |
