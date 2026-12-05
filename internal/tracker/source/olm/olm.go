@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/pkg"
 	"github.com/artifacthub/hub/internal/tracker/source"
+	"github.com/artifacthub/hub/internal/util"
 	"github.com/hashicorp/go-multierror"
 	"github.com/operator-framework/api/pkg/manifests"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
@@ -64,7 +66,11 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 	packagesAvailable := make(map[string]*hub.Package)
 
 	// Walk the path provided looking for available packages
-	err := filepath.Walk(s.i.BasePath, func(path string, info os.FileInfo, err error) error {
+	fsys, err := fs.Sub(s.i.Root.FS(), s.i.BasePath)
+	if err != nil {
+		return nil, err
+	}
+	err = fs.WalkDir(fsys, ".", func(relativePath string, d fs.DirEntry, err error) error {
 		// Return ASAP if context is cancelled
 		select {
 		case <-s.i.Svc.Ctx.Done():
@@ -74,12 +80,12 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 
 		// If an error is raised while visiting a path or the path is not a
 		// directory, we skip it
-		if err != nil || !info.IsDir() {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
 
 		// Get package version metadata
-		md, err := GetMetadata(path)
+		md, err := GetMetadata(s.i.Root, path.Join(s.i.BasePath, relativePath))
 		if err != nil {
 			s.warn(fmt.Errorf("error getting package metadata: %w", err))
 			return nil
@@ -163,8 +169,8 @@ type Metadata struct {
 func (md *Metadata) validate() error {
 	var errs *multierror.Error
 
-	if md.Name == "" {
-		errs = multierror.Append(errs, errors.New("name not provided"))
+	if err := pkg.ValidateName(md.Name); err != nil {
+		errs = multierror.Append(errs, err)
 	}
 	if md.Version == "" {
 		errs = multierror.Append(errs, errors.New("version not provided"))
@@ -176,20 +182,27 @@ func (md *Metadata) validate() error {
 }
 
 // GetMetadata returns the metadata for the package version located in the path
-// provided. When the metadata is collected successfully but it is not valid,
-// it is returned along with the validation error.
-func GetMetadata(path string) (*Metadata, error) {
+// provided, which must be relative to the given root. When the metadata is
+// collected successfully but it is not valid, it is returned along with the
+// validation error.
+func GetMetadata(root *os.Root, pkgPath string) (*Metadata, error) {
 	var md *Metadata
 
-	// PackageManifest format
-	manifest, err := getManifest(filepath.Join(path, ".."))
-	if err != nil {
-		return nil, err
+	// PackageManifest format (the manifest is located in the parent directory,
+	// so the root directory cannot be a package version using this format)
+	pkgPath = path.Clean(pkgPath)
+	var manifest *manifests.PackageManifest
+	if pkgPath != "." {
+		var err error
+		manifest, err = getManifest(root, path.Dir(pkgPath))
+		if err != nil {
+			return nil, err
+		}
 	}
 	if manifest != nil {
-		csv, csvData, err := getCSV(path)
+		csv, csvData, err := getCSV(root, pkgPath)
 		if err != nil {
-			return nil, fmt.Errorf("error getting package %s csv (path: %s): %w", manifest.PackageName, path, err)
+			return nil, fmt.Errorf("error getting package %s csv (path: %s): %w", manifest.PackageName, pkgPath, err)
 		}
 		var channels []*hub.Channel
 		for _, channel := range manifest.Channels {
@@ -215,14 +228,14 @@ func GetMetadata(path string) (*Metadata, error) {
 	}
 
 	// Bundle format
-	annotations, err := getBundleAnnotations(filepath.Join(path, "metadata"))
+	annotations, err := getBundleAnnotations(root, path.Join(pkgPath, "metadata"))
 	if err != nil {
 		return nil, err
 	}
 	if annotations != nil {
-		csv, csvData, err := getCSV(filepath.Join(path, "manifests"))
+		csv, csvData, err := getCSV(root, path.Join(pkgPath, "manifests"))
 		if err != nil {
-			return nil, fmt.Errorf("error getting package %s csv (path: %s): %w", annotations.PackageName, path, err)
+			return nil, fmt.Errorf("error getting package %s csv (path: %s): %w", annotations.PackageName, pkgPath, err)
 		}
 		var channels []*hub.Channel
 		for _, channelName := range strings.Split(annotations.Channels, ",") {
@@ -252,11 +265,11 @@ func GetMetadata(path string) (*Metadata, error) {
 }
 
 // getManifest reads and parses the package's manifest.
-func getManifest(path string) (*manifests.PackageManifest, error) {
+func getManifest(root *os.Root, dirPath string) (*manifests.PackageManifest, error) {
 	// Locate manifest file
-	matches, err := filepath.Glob(filepath.Join(path, "*package.yaml"))
+	matches, err := findFilesWithSuffix(root, dirPath, "package.yaml")
 	if err != nil {
-		return nil, fmt.Errorf("error locating manifest file: %w", err)
+		return nil, fmt.Errorf("error locating manifest file (path: %s): %w", dirPath, err)
 	}
 	if len(matches) != 1 {
 		return nil, nil
@@ -264,9 +277,9 @@ func getManifest(path string) (*manifests.PackageManifest, error) {
 	manifestPath := matches[0]
 
 	// Read and parse manifest file
-	manifestData, err := os.ReadFile(manifestPath)
+	manifestData, err := util.ReadFile(root, manifestPath)
 	if err != nil {
-		return nil, fmt.Errorf("error reading manifest file: %w", err)
+		return nil, fmt.Errorf("error reading manifest file (%s): %w", manifestPath, err)
 	}
 	manifest := &manifests.PackageManifest{}
 	if err = yaml.Unmarshal(manifestData, &manifest); err != nil {
@@ -277,17 +290,15 @@ func getManifest(path string) (*manifests.PackageManifest, error) {
 }
 
 // getBundleAnnotations reads and parses the bundle's annotations.
-func getBundleAnnotations(path string) (*manifests.Annotations, error) {
-	// Check if annotations file exists
-	annotationsPath := filepath.Join(path, "annotations.yaml")
-	if _, err := os.Stat(annotationsPath); os.IsNotExist(err) {
-		return nil, nil
-	}
-
-	// Read and parse annotations file
-	annotationsData, err := os.ReadFile(annotationsPath)
+func getBundleAnnotations(root *os.Root, dirPath string) (*manifests.Annotations, error) {
+	// Read and parse annotations file, if available
+	annotationsPath := path.Join(dirPath, "annotations.yaml")
+	annotationsData, err := util.ReadFile(root, annotationsPath)
 	if err != nil {
-		return nil, fmt.Errorf("error reading annotations file: %w", err)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("error reading annotations file (%s): %w", annotationsPath, err)
 	}
 	annotationsFile := &manifests.AnnotationsFile{}
 	if err = yaml.Unmarshal(annotationsData, &annotationsFile); err != nil {
@@ -299,9 +310,9 @@ func getBundleAnnotations(path string) (*manifests.Annotations, error) {
 
 // getCSV reads and parses the cluster service version file in the path
 // provided, when available.
-func getCSV(path string) (*operatorsv1alpha1.ClusterServiceVersion, []byte, error) {
+func getCSV(root *os.Root, dirPath string) (*operatorsv1alpha1.ClusterServiceVersion, []byte, error) {
 	// Locate cluster service version file
-	matches, err := filepath.Glob(filepath.Join(path, "*.clusterserviceversion.yaml"))
+	matches, err := findFilesWithSuffix(root, dirPath, ".clusterserviceversion.yaml")
 	if err != nil {
 		return nil, nil, fmt.Errorf("error locating csv file: %w", err)
 	}
@@ -311,7 +322,7 @@ func getCSV(path string) (*operatorsv1alpha1.ClusterServiceVersion, []byte, erro
 	csvPath := matches[0]
 
 	// Read and parse cluster service version file
-	csvData, err := os.ReadFile(csvPath)
+	csvData, err := util.ReadFile(root, csvPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("error reading csv file: %w", err)
 	}
@@ -321,6 +332,26 @@ func getCSV(path string) (*operatorsv1alpha1.ClusterServiceVersion, []byte, erro
 	}
 
 	return csv, csvData, nil
+}
+
+// findFilesWithSuffix returns the path of the entries with the given suffix
+// in the directory provided, which must be relative to the given root. A
+// directory that does not exist has no entries.
+func findFilesWithSuffix(root *os.Root, dirPath, suffix string) ([]string, error) {
+	entries, err := fs.ReadDir(root.FS(), dirPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var matches []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), suffix) {
+			matches = append(matches, path.Join(dirPath, entry.Name()))
+		}
+	}
+	return matches, nil
 }
 
 // getContainersImages returns all containers images declared in the csv data

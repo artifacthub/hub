@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"os"
 
 	"github.com/artifacthub/hub/internal/img"
 	"github.com/rs/zerolog"
@@ -52,8 +53,16 @@ type TrackerSourceInput struct {
 	RepositoryDigest   string
 	RepositoryMetadata *RepositoryMetadata
 	PackagesRegistered map[string]string
-	BasePath           string
-	Svc                *TrackerSourceServices
+
+	// Root is the root of the local copy of the repository, when the repository
+	// kind requires cloning it. All files must be read through it, so that
+	// nothing outside of the repository can be accessed.
+	Root *os.Root
+
+	// BasePath is the path where the packages are located, relative to Root.
+	BasePath string
+
+	Svc *TrackerSourceServices
 }
 
 // TrackerSourceLoader represents a function that sets up the appropriate

@@ -1,10 +1,13 @@
 package helmplugin
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/pkg"
+	"github.com/artifacthub/hub/internal/tests"
 	"github.com/artifacthub/hub/internal/tracker/source"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,6 +21,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path1",
 			Svc:        sw.Svc,
 		}
@@ -36,6 +40,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path2",
 			Svc:        sw.Svc,
 		}
@@ -56,6 +61,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path3",
 			Svc:        sw.Svc,
 		}
@@ -76,6 +82,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path4",
 			Svc:        sw.Svc,
 		}
@@ -136,6 +143,7 @@ func TestTrackerSourceIgnoredPackages(t *testing.T) {
 				RepositoryMetadata: &hub.RepositoryMetadata{
 					Ignore: []*hub.RepositoryIgnoreEntry{{Name: "test-plugin", Version: tc.ignoredVersion}},
 				},
+				Root:     tests.OpenRoot(t, "."),
 				BasePath: "testdata/path4",
 				Svc:      sw.Svc,
 			}
@@ -147,6 +155,7 @@ func TestTrackerSourceIgnoredPackages(t *testing.T) {
 				var err error
 				expectedPackages, err = NewTrackerSource(&hub.TrackerSourceInput{
 					Repository: r,
+					Root:       tests.OpenRoot(t, "."),
 					BasePath:   "testdata/path4",
 					Svc:        sw.Svc,
 				}).GetPackagesAvailable()
@@ -160,4 +169,23 @@ func TestTrackerSourceIgnoredPackages(t *testing.T) {
 			sw.AssertExpectations(t)
 		})
 	}
+}
+
+func TestGetMetadataFileOutsideRepository(t *testing.T) {
+	t.Parallel()
+
+	// Setup a repository whose plugin metadata file is a link to a valid one
+	// located outside of it
+	tmpDir := t.TempDir()
+	require.NoError(t, os.CopyFS(filepath.Join(tmpDir, "outside"), os.DirFS("testdata/path4")))
+	require.NoError(t, os.Mkdir(filepath.Join(tmpDir, "repo"), 0o755))
+	require.NoError(t, os.Symlink("../outside/plugin.yaml", filepath.Join(tmpDir, "repo", "plugin.yaml")))
+
+	// The metadata file can only be read from the root it is located in
+	md, err := GetMetadata(tests.OpenRoot(t, filepath.Join(tmpDir, "outside")), "plugin.yaml")
+	assert.NoError(t, err)
+	assert.NotNil(t, md)
+	md, err = GetMetadata(tests.OpenRoot(t, filepath.Join(tmpDir, "repo")), "plugin.yaml")
+	assert.Error(t, err)
+	assert.Nil(t, md)
 }

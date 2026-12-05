@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/artifacthub/hub/internal/category"
@@ -17,6 +18,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTracker(t *testing.T) {
@@ -111,7 +113,7 @@ func TestTracker(t *testing.T) {
 		sw.svc.Cfg.Set("tracker.bypassDigestCheck", true)
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r).Return(r.Digest, nil)
 		sw.ec.On("Init", r.RepositoryID)
-		sw.rm.On("GetMetadata", r, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r.RepositoryID).Return(nil, tests.ErrFake)
 
 		// Run test and check expectations
@@ -150,6 +152,53 @@ func TestTracker(t *testing.T) {
 		}
 	})
 
+	t.Run("cloned repository files are accessed through its root", func(t *testing.T) {
+		testCases := []struct {
+			packagesPath     string
+			expectedBasePath string
+		}{
+			{"", "."},
+			{"path/to/packages", "path/to/packages"},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.packagesPath, func(t *testing.T) {
+				t.Parallel()
+
+				// Setup services and expectations
+				r := &hub.Repository{
+					RepositoryID: "repo1",
+					Kind:         hub.OPA,
+				}
+				tmpDir := t.TempDir()
+				isRepoRoot := mock.MatchedBy(func(root *os.Root) bool {
+					return root != nil && root.Name() == tmpDir
+				})
+				sw := newServicesWrapper()
+				sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r).Return("", nil)
+				sw.ec.On("Init", r.RepositoryID)
+				sw.rc.On("CloneRepository", sw.svc.Ctx, r).Return(tmpDir, tc.packagesPath, nil)
+				sw.rm.On("GetMetadata", r, isRepoRoot, tc.expectedBasePath).Return(nil, nil)
+				sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r.RepositoryID).Return(nil, nil)
+				sw.src.On("GetPackagesAvailable").Return(nil, nil)
+				var input *hub.TrackerSourceInput
+				sw.svc.SetupTrackerSource = func(i *hub.TrackerSourceInput) hub.TrackerSource {
+					input = i
+					return sw.src
+				}
+
+				// Run test and check expectations
+				err := New(sw.svc, r, zerolog.Nop()).Run()
+				assert.Nil(t, err)
+				require.NotNil(t, input)
+				require.NotNil(t, input.Root)
+				assert.Equal(t, tmpDir, input.Root.Name())
+				assert.Equal(t, tc.expectedBasePath, input.BasePath)
+				assert.NoDirExists(t, tmpDir)
+				sw.assertExpectations(t)
+			})
+		}
+	})
+
 	t.Run("error loading packages registered", func(t *testing.T) {
 		t.Parallel()
 
@@ -157,7 +206,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(nil, tests.ErrFake)
 
 		// Run test and check expectations
@@ -173,7 +222,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(nil, nil)
 		sw.src.On("GetPackagesAvailable").Return(nil, tests.ErrFake)
 
@@ -190,7 +239,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(nil, nil)
 		sw.src.On("GetPackagesAvailable").Return(map[string]*hub.Package{}, nil)
 
@@ -207,7 +256,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(nil, nil)
 		p := source.ClonePackage(p1v1)
 		p.Category = hub.SkipCategoryPrediction
@@ -231,7 +280,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(map[string]string{
 			pkg.BuildKey(p1v1): "",
 		}, nil)
@@ -252,7 +301,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(map[string]string{
 			pkg.BuildKey(p1v1): "",
 		}, nil)
@@ -275,7 +324,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(&hub.RepositoryMetadata{
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(&hub.RepositoryMetadata{
 			Ignore: []*hub.RepositoryIgnoreEntry{
 				{
 					Name: p1v1.Name,
@@ -300,7 +349,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, fmt.Errorf("error: %w", repo.ErrMetadataNotFound))
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, fmt.Errorf("error: %w", repo.ErrMetadataNotFound))
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(nil, nil)
 		p := source.ClonePackage(p1v1)
 		sw.src.On("GetPackagesAvailable").Return(map[string]*hub.Package{
@@ -322,7 +371,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, tests.ErrFake)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, tests.ErrFake)
 		expectedErr := "error getting repository metadata: fake error for tests"
 		sw.ec.On("Append", r1.RepositoryID, expectedErr).Return()
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(map[string]string{
@@ -348,7 +397,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(nil, nil)
 		p1 := source.ClonePackage(p1v1)
 		p2 := source.ClonePackage(p2v1)
@@ -419,7 +468,7 @@ func TestTracker(t *testing.T) {
 				sw := newServicesWrapper()
 				sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 				sw.ec.On("Init", r1.RepositoryID)
-				sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+				sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 				sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(nil, nil)
 				p := source.ClonePackage(p1v1)
 				p.Category = tc.category
@@ -451,7 +500,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(map[string]string{
 			pkg.BuildKey(p1v1): "",
 			pkg.BuildKey(p1v2): "",
@@ -476,7 +525,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(map[string]string{
 			pkg.BuildKey(p1v1): "",
 			pkg.BuildKey(p1v2): "",
@@ -496,7 +545,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(map[string]string{
 			pkg.BuildKey(p1v1): "",
 			pkg.BuildKey(p1v2): "",
@@ -519,7 +568,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(&hub.RepositoryMetadata{
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(&hub.RepositoryMetadata{
 			Ignore: []*hub.RepositoryIgnoreEntry{
 				{
 					Name:    p1v1.Name,
@@ -550,7 +599,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(&hub.RepositoryMetadata{
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(&hub.RepositoryMetadata{
 			Ignore: []*hub.RepositoryIgnoreEntry{
 				{
 					Name:    p1v1.Name,
@@ -584,7 +633,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r).Return("", nil)
 		sw.ec.On("Init", r.RepositoryID)
-		sw.rm.On("GetMetadata", r, "").Return(&hub.RepositoryMetadata{
+		sw.rm.On("GetMetadata", r, (*os.Root)(nil), "").Return(&hub.RepositoryMetadata{
 			Ignore: []*hub.RepositoryIgnoreEntry{
 				{
 					Name: p1v1.Name,
@@ -620,7 +669,7 @@ func TestTracker(t *testing.T) {
 		}
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(md, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(md, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(nil, nil)
 		sw.src.On("GetPackagesAvailable").Return(map[string]*hub.Package{}, nil)
 
@@ -637,7 +686,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(&hub.RepositoryMetadata{
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(&hub.RepositoryMetadata{
 			RepositoryID: r1.RepositoryID,
 		}, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(nil, nil)
@@ -659,7 +708,7 @@ func TestTracker(t *testing.T) {
 		sw := newServicesWrapper()
 		sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r1).Return("digest", nil)
 		sw.ec.On("Init", r1.RepositoryID)
-		sw.rm.On("GetMetadata", r1, "").Return(nil, nil)
+		sw.rm.On("GetMetadata", r1, (*os.Root)(nil), "").Return(nil, nil)
 		sw.rm.On("GetPackagesDigest", sw.svc.Ctx, r1.RepositoryID).Return(nil, nil)
 		sw.src.On("GetPackagesAvailable").Return(map[string]*hub.Package{}, nil)
 		sw.rm.On("UpdateDigest", sw.svc.Ctx, r1.RepositoryID, "digest").Return(tests.ErrFake)

@@ -3,14 +3,16 @@ package krew
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
 	"sort"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/pkg"
 	"github.com/artifacthub/hub/internal/tracker/source"
+	"github.com/artifacthub/hub/internal/util"
 	"github.com/hashicorp/go-multierror"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/krew/pkg/index"
@@ -67,8 +69,8 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 	packagesAvailable := make(map[string]*hub.Package)
 
 	// Iterate over the path provided looking for available packages
-	pluginsPath := filepath.Join(s.i.BasePath, "plugins")
-	pluginManifestFiles, err := os.ReadDir(pluginsPath)
+	pluginsPath := path.Join(s.i.BasePath, "plugins")
+	pluginManifestFiles, err := fs.ReadDir(s.i.Root.FS(), pluginsPath)
 	if err != nil {
 		return nil, fmt.Errorf("error reading plugins directory: %w", err)
 	}
@@ -81,13 +83,13 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 		}
 
 		// Only process plugins files
-		if !file.Type().IsRegular() || filepath.Ext(file.Name()) != ".yaml" {
+		if file.IsDir() || path.Ext(file.Name()) != ".yaml" {
 			continue
 		}
 
 		// Get package manifest
-		pluginManifestPath := filepath.Join(pluginsPath, file.Name())
-		manifest, manifestRaw, err := GetManifest(pluginManifestPath)
+		pluginManifestPath := path.Join(pluginsPath, file.Name())
+		manifest, manifestRaw, err := GetManifest(s.i.Root, pluginManifestPath)
 		if err != nil {
 			s.warn(fmt.Errorf("error getting package manifest (path: %s): %w", pluginManifestPath, err))
 			continue
@@ -122,11 +124,12 @@ func (s *TrackerSource) warn(err error) {
 	s.i.Svc.Ec.Append(s.i.Repository.RepositoryID, err.Error())
 }
 
-// GetManifest reads, parses and validates the plugin manifest. When the
-// manifest is parsed successfully but it is not valid, the parsed manifest is
-// returned along with the validation error.
-func GetManifest(pluginManifestPath string) (*index.Plugin, []byte, error) {
-	manifestRaw, err := os.ReadFile(pluginManifestPath)
+// GetManifest reads, parses and validates the plugin manifest, located in the
+// given root (pluginManifestPath must be relative to it). When the manifest is
+// parsed successfully but it is not valid, the parsed manifest is returned
+// along with the validation error.
+func GetManifest(root *os.Root, pluginManifestPath string) (*index.Plugin, []byte, error) {
+	manifestRaw, err := util.ReadFile(root, pluginManifestPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("error reading plugin manifest file: %w", err)
 	}
@@ -144,8 +147,8 @@ func GetManifest(pluginManifestPath string) (*index.Plugin, []byte, error) {
 func validateManifest(manifest *index.Plugin) error {
 	var errs *multierror.Error
 
-	if manifest.Name == "" {
-		errs = multierror.Append(errs, errors.New("name not provided"))
+	if err := pkg.ValidateName(manifest.Name); err != nil {
+		errs = multierror.Append(errs, err)
 	}
 	if manifest.Spec.Version == "" {
 		errs = multierror.Append(errs, errors.New("version not provided"))

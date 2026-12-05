@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -235,28 +236,114 @@ func lint(opts *lintOptions, out *output) error {
 	return nil
 }
 
+// lintSource represents the location of the packages to lint. As the tracker
+// does, packages files are read through a root that points to the repository
+// they belong to, using paths relative to it, so that the same files are
+// accessible in both cases.
+type lintSource struct {
+	// root is the root of the git repository the path to lint belongs to, or
+	// the path to lint itself when it is not located in a git repository.
+	root *os.Root
+
+	// basePath is the path to lint, relative to the root.
+	basePath string
+
+	// path is the path to lint as it was provided.
+	path string
+}
+
+// openLintSource opens the lint source for the path provided. It is the
+// caller's responsibility to close it when done.
+func openLintSource(lintPath string) (*lintSource, error) {
+	rootDir, basePath := lintPath, "."
+	if absPath, err := filepath.Abs(lintPath); err == nil {
+		rootDir = absPath
+		if repoDir, ok := findGitRepositoryDir(absPath); ok {
+			if rel, err := filepath.Rel(repoDir, absPath); err == nil {
+				rootDir, basePath = repoDir, filepath.ToSlash(rel)
+			}
+		}
+	}
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return nil, err
+	}
+	return &lintSource{
+		root:     root,
+		basePath: basePath,
+		path:     lintPath,
+	}, nil
+}
+
+// findGitRepositoryDir returns the top directory of the working tree of the
+// git repository the path provided belongs to, if any. It is located walking
+// up from that path, which does not need to exist, so it is always one of its
+// parents (or the path itself).
+func findGitRepositoryDir(absPath string) (string, bool) {
+	for dir := absPath; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir, true
+		}
+		if dir == filepath.Dir(dir) {
+			return "", false
+		}
+	}
+}
+
+// close releases the resources used by the lint source.
+func (s *lintSource) close() {
+	_ = s.root.Close()
+}
+
+// baseFS returns a file system that provides access to the path to lint.
+func (s *lintSource) baseFS() (fs.FS, error) {
+	return fs.Sub(s.root.FS(), s.basePath)
+}
+
+// toRootPath returns the path relative to the root that corresponds to the
+// provided one, which must be relative to the path to lint.
+func (s *lintSource) toRootPath(relativePath string) string {
+	return path.Join(s.basePath, relativePath)
+}
+
+// displayPath returns the path that should be displayed for the provided
+// one, which must be relative to the path to lint.
+func (s *lintSource) displayPath(relativePath string) string {
+	return filepath.Join(s.path, relativePath)
+}
+
 // lintGeneric checks if the packages available in the path provided are ready
 // to be processed by the generic tracker source and listed on Artifact Hub.
 func lintGeneric(basePath string, kind hub.RepositoryKind) *lintReport {
 	report := &lintReport{}
 
 	// Walk the path provided looking for available packages
-	_ = filepath.Walk(basePath, func(pkgPath string, info os.FileInfo, err error) error {
+	src, err := openLintSource(basePath)
+	if err != nil {
+		return report
+	}
+	defer src.close()
+	fsys, err := src.baseFS()
+	if err != nil {
+		return report
+	}
+	_ = fs.WalkDir(fsys, ".", func(relativePath string, d fs.DirEntry, err error) error {
 		// If an error is raised while visiting a path or the path is not a
 		// directory, we skip it
-		if err != nil || !info.IsDir() {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
 
 		// Initialize report entry. If a package is found in the current path,
 		// errors found while processing it will be added to the report.
 		e := &lintReportEntry{
-			path: pkgPath,
+			path: src.displayPath(relativePath),
 		}
 
 		// Get package version metadata and prepare entry package
-		mdFilePath := filepath.Join(pkgPath, hub.PackageMetadataFile)
-		md, err := pkg.GetPackageMetadata(kind, mdFilePath)
+		pkgPath := src.toRootPath(relativePath)
+		mdFilePath := path.Join(pkgPath, hub.PackageMetadataFile)
+		md, err := pkg.GetPackageMetadata(kind, src.root, mdFilePath)
 		if md != nil {
 			e.name, e.version = md.Name, md.Version
 		}
@@ -266,7 +353,7 @@ func lintGeneric(basePath string, kind hub.RepositoryKind) *lintReport {
 			}
 			e.result = multierror.Append(e.result, err)
 		} else {
-			e.pkg, err = generic.PreparePackage(&hub.Repository{Kind: kind}, md, pkgPath)
+			e.pkg, err = generic.PreparePackage(&hub.Repository{Kind: kind}, md, src.root, pkgPath)
 			if err != nil {
 				e.result = multierror.Append(e.result, err)
 			}
@@ -319,6 +406,9 @@ func lintHelm(basePath string, kind hub.RepositoryKind) *lintReport {
 			LogoURL:    chrt.Metadata.Icon,
 			Repository: &hub.Repository{Kind: kind},
 		}
+		if err := pkg.ValidateName(e.pkg.Name); err != nil {
+			e.result = multierror.Append(e.result, err)
+		}
 		helm.EnrichPackageFromChart(e.pkg, chrt)
 		err = helm.EnrichPackageFromAnnotations(e.pkg, chrt.Metadata.Annotations)
 		e.result = multierror.Append(e.result, err)
@@ -337,22 +427,32 @@ func lintHelmPlugin(basePath string) *lintReport {
 	report := &lintReport{}
 
 	// Walk the path provided looking for available plugins
-	_ = filepath.Walk(basePath, func(pkgPath string, info os.FileInfo, err error) error {
+	src, err := openLintSource(basePath)
+	if err != nil {
+		return report
+	}
+	defer src.close()
+	fsys, err := src.baseFS()
+	if err != nil {
+		return report
+	}
+	_ = fs.WalkDir(fsys, ".", func(relativePath string, d fs.DirEntry, err error) error {
 		// If an error is raised while visiting a path or the path is not a
 		// directory, we skip it
-		if err != nil || !info.IsDir() {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
 
 		// Initialize report entry. If a package is found in the current path,
 		// errors found while processing it will be added to the report.
 		e := &lintReportEntry{
-			path: pkgPath,
+			path: src.displayPath(relativePath),
 		}
 
 		// Get Helm plugin metadata and prepare package
-		mdFilePath := filepath.Join(pkgPath, plugin.PluginFileName)
-		md, err := helmplugin.GetMetadata(mdFilePath)
+		pkgPath := src.toRootPath(relativePath)
+		mdFilePath := path.Join(pkgPath, plugin.PluginFileName)
+		md, err := helmplugin.GetMetadata(src.root, mdFilePath)
 		if md != nil {
 			e.name, e.version = md.Name, md.Version
 		}
@@ -366,7 +466,7 @@ func lintHelmPlugin(basePath string) *lintReport {
 				Kind: hub.HelmPlugin,
 				URL:  "https://github.com/user/repo/path",
 			}
-			e.pkg, err = helmplugin.PreparePackage(repo, md, pkgPath)
+			e.pkg, err = helmplugin.PreparePackage(repo, md, src.root, pkgPath)
 			if err != nil {
 				e.result = multierror.Append(e.result, err)
 			}
@@ -385,26 +485,30 @@ func lintKrew(basePath string) (*lintReport, error) {
 	report := &lintReport{}
 
 	// Process plugins available in the path provided
-	pluginsPath := filepath.Join(basePath, "plugins")
-	pluginManifestFiles, err := os.ReadDir(pluginsPath)
+	src, err := openLintSource(basePath)
 	if err != nil {
 		return nil, err
 	}
+	defer src.close()
+	pluginManifestFiles, err := fs.ReadDir(src.root.FS(), src.toRootPath("plugins"))
+	if err != nil {
+		return nil, fmt.Errorf("error reading plugins directory (%s): %w", src.displayPath("plugins"), err)
+	}
 	for _, file := range pluginManifestFiles {
 		// Only process plugins files
-		if !file.Type().IsRegular() || filepath.Ext(file.Name()) != ".yaml" {
+		if file.IsDir() || path.Ext(file.Name()) != ".yaml" {
 			continue
 		}
 
 		// Initialize report entry. If a package is found in the current path,
 		// errors found while processing it will be added to the report.
-		pluginPath := filepath.Join(pluginsPath, file.Name())
+		pluginPath := path.Join("plugins", file.Name())
 		e := &lintReportEntry{
-			path: pluginPath,
+			path: src.displayPath(pluginPath),
 		}
 
 		// Get Krew plugin manifest and prepare package
-		manifest, manifestRaw, err := krew.GetManifest(filepath.Join(pluginsPath, file.Name()))
+		manifest, manifestRaw, err := krew.GetManifest(src.root, src.toRootPath(pluginPath))
 		if manifest != nil {
 			e.name, e.version = manifest.Name, manifest.Spec.Version
 		}
@@ -429,21 +533,30 @@ func lintOLM(basePath string) *lintReport {
 	report := &lintReport{}
 
 	// Walk the path provided looking for available OLM operators
-	_ = filepath.Walk(basePath, func(pkgPath string, info os.FileInfo, err error) error {
+	src, err := openLintSource(basePath)
+	if err != nil {
+		return report
+	}
+	defer src.close()
+	fsys, err := src.baseFS()
+	if err != nil {
+		return report
+	}
+	_ = fs.WalkDir(fsys, ".", func(relativePath string, d fs.DirEntry, err error) error {
 		// If an error is raised while visiting a path or the path is not a
 		// directory, we skip it
-		if err != nil || !info.IsDir() {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
 
 		// Initialize report entry. If a package is found in the current path,
 		// errors found while processing it will be added to the report.
 		e := &lintReportEntry{
-			path: pkgPath,
+			path: src.displayPath(relativePath),
 		}
 
 		// Get metadata and prepare package
-		md, err := olm.GetMetadata(pkgPath)
+		md, err := olm.GetMetadata(src.root, src.toRootPath(relativePath))
 		if md != nil {
 			e.name, e.version = md.Name, md.Version
 		}
@@ -495,9 +608,14 @@ func lintTektonDirBasedCatalog(basePath string, kind hub.RepositoryKind) (*lintR
 	}
 
 	// Read catalog path to get available packages
-	packages, err := os.ReadDir(basePath)
+	src, err := openLintSource(basePath)
 	if err != nil {
 		return nil, err
+	}
+	defer src.close()
+	packages, err := fs.ReadDir(src.root.FS(), src.basePath)
+	if err != nil {
+		return nil, fmt.Errorf("error reading catalog directory (%s): %w", src.path, err)
 	}
 	for _, p := range packages {
 		// If the path is not a directory, we skip it
@@ -507,14 +625,13 @@ func lintTektonDirBasedCatalog(basePath string, kind hub.RepositoryKind) (*lintR
 
 		// Read package versions
 		pkgName := p.Name()
-		pkgBasePath := path.Join(basePath, pkgName)
-		versions, err := os.ReadDir(pkgBasePath)
+		versions, err := fs.ReadDir(src.root.FS(), src.toRootPath(pkgName))
 		if err != nil {
 			continue
 		}
 		for _, v := range versions {
 			// If the path is not a directory or a ~valid semver version, we skip it
-			if !p.IsDir() {
+			if !v.IsDir() {
 				continue
 			}
 			sv, err := semver.NewVersion(v.Name())
@@ -524,15 +641,16 @@ func lintTektonDirBasedCatalog(basePath string, kind hub.RepositoryKind) (*lintR
 
 			// Initialize report entry. If a package is found in the current path,
 			// errors found while processing it will be added to the report.
-			pkgPath := path.Join(pkgBasePath, v.Name())
+			relativePath := path.Join(pkgName, v.Name())
+			pkgPath := src.toRootPath(relativePath)
 			e := &lintReportEntry{
 				name:    pkgName,
 				version: sv.String(),
-				path:    pkgPath,
+				path:    src.displayPath(relativePath),
 			}
 
 			// Get package manifest
-			manifest, manifestRaw, err := tekton.GetManifest(kind, pkgName, pkgPath)
+			manifest, manifestRaw, err := tekton.GetManifest(kind, pkgName, src.root, pkgPath)
 			if err != nil {
 				e.result = multierror.Append(e.result, err)
 			} else {
@@ -542,7 +660,8 @@ func lintTektonDirBasedCatalog(basePath string, kind hub.RepositoryKind) (*lintR
 					Tag:         "",
 					Manifest:    manifest,
 					ManifestRaw: manifestRaw,
-					BasePath:    basePath,
+					Root:        src.root,
+					BasePath:    src.basePath,
 					PkgName:     pkgName,
 					PkgPath:     pkgPath,
 					PkgVersion:  sv.String(),
@@ -574,6 +693,14 @@ func lintTektonGitBasedCatalog(basePath string, kind hub.RepositoryKind) (report
 	if err != nil {
 		return nil, err
 	}
+
+	// The lint source root points to the repository working tree, so it can
+	// be used to read the catalog once each of the tags is checked out
+	src, err := openLintSource(basePath)
+	if err != nil {
+		return nil, err
+	}
+	defer src.close()
 
 	// Each version tag will be checked out, so the working tree must be clean
 	if err := checkWorktreeIsClean(wt); err != nil {
@@ -609,7 +736,7 @@ func lintTektonGitBasedCatalog(basePath string, kind hub.RepositoryKind) (report
 		}
 
 		// Process version packages
-		packages, err := os.ReadDir(basePath)
+		packages, err := fs.ReadDir(src.root.FS(), src.basePath)
 		if err != nil {
 			return nil
 		}
@@ -622,15 +749,15 @@ func lintTektonGitBasedCatalog(basePath string, kind hub.RepositoryKind) (report
 			// Initialize report entry. If a package is found in the current path,
 			// errors found while processing it will be added to the report.
 			pkgName := p.Name()
-			pkgPath := path.Join(basePath, pkgName)
+			pkgPath := src.toRootPath(pkgName)
 			e := &lintReportEntry{
 				name:    pkgName,
 				version: sv.String(),
-				path:    pkgPath,
+				path:    src.displayPath(pkgName),
 			}
 
 			// Get package manifest
-			manifest, manifestRaw, err := tekton.GetManifest(repository.Kind, pkgName, pkgPath)
+			manifest, manifestRaw, err := tekton.GetManifest(repository.Kind, pkgName, src.root, pkgPath)
 			if err != nil {
 				e.result = multierror.Append(e.result, err)
 			} else {
@@ -640,7 +767,8 @@ func lintTektonGitBasedCatalog(basePath string, kind hub.RepositoryKind) (report
 					Tag:         tag.Name().Short(),
 					Manifest:    manifest,
 					ManifestRaw: manifestRaw,
-					BasePath:    basePath,
+					Root:        src.root,
+					BasePath:    src.basePath,
 					PkgName:     pkgName,
 					PkgPath:     pkgPath,
 					PkgVersion:  sv.String(),

@@ -3,15 +3,14 @@ package falco
 import (
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
-	"path/filepath"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/pkg"
 	"github.com/artifacthub/hub/internal/repo"
+	"github.com/artifacthub/hub/internal/util"
 	"gopkg.in/yaml.v2"
 )
 
@@ -34,12 +33,11 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 	packagesAvailable := make(map[string]*hub.Package)
 
 	// Walk the path provided looking for available packages
-	root, err := os.OpenRoot(s.i.BasePath)
+	fsys, err := fs.Sub(s.i.Root.FS(), s.i.BasePath)
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
-	err = fs.WalkDir(root.FS(), ".", func(pkgPath string, e fs.DirEntry, err error) error {
+	err = fs.WalkDir(fsys, ".", func(pkgPath string, e fs.DirEntry, err error) error {
 		// Return ASAP if context is cancelled
 		select {
 		case <-s.i.Svc.Ctx.Done():
@@ -47,22 +45,26 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 		default:
 		}
 
-		// If an error is raised while visiting a path or the path is not a
+		// If the base path cannot be accessed, we stop
+		if err != nil && pkgPath == "." {
+			return err
+		}
+
+		// If an error is raised while visiting a path or the path is a
 		// directory, we skip it
 		if err != nil || e.IsDir() {
 			return nil
 		}
 
 		// Only process rules files
-		info, err := e.Info()
-		if err != nil || !info.Mode().IsRegular() || filepath.Ext(e.Name()) != ".yaml" {
+		if path.Ext(e.Name()) != ".yaml" {
 			return nil
 		}
 
 		// Read and parse rules metadata file
-		data, err := root.ReadFile(pkgPath)
+		data, err := util.ReadFile(s.i.Root, path.Join(s.i.BasePath, pkgPath))
 		if err != nil {
-			s.warn(fmt.Errorf("error reading rules metadata file: %w", err))
+			s.warn(fmt.Errorf("error reading rules metadata file (%s): %w", pkgPath, err))
 			return nil
 		}
 		var md *RulesMetadata

@@ -312,6 +312,99 @@ func TestLintCmdIgnore(t *testing.T) {
 	})
 }
 
+func TestLintCmdPaths(t *testing.T) {
+	t.Parallel()
+
+	// runLint runs the lint command for the kind and path provided
+	runLint := func(kind, path string) error {
+		cmd := newLintCmd()
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		cmd.SetOut(io.Discard)
+		cmd.SetArgs([]string{"--kind", kind, "--path", path})
+		return cmd.Execute()
+	}
+
+	// setupPackages prepares a directory with some packages that use files
+	// located outside of their directory. Optionally, a git repository can be
+	// initialized on it.
+	const pkgMetadata = `
+version: 1.0.0
+name: pkg1
+displayName: Package 1
+createdAt: 2019-06-28T15:23:00Z
+description: Description
+`
+	setupPackages := func(t *testing.T, initGitRepo bool) string {
+		t.Helper()
+		basePath := t.TempDir()
+		if initGitRepo {
+			_, err := git.PlainInit(basePath, false)
+			require.NoError(t, err)
+		}
+		writeFile := func(name, content string) {
+			filePath := filepath.Join(basePath, name)
+			require.NoError(t, os.MkdirAll(filepath.Dir(filePath), 0o755))
+			require.NoError(t, os.WriteFile(filePath, []byte(content), 0o600))
+		}
+		writeFile("shared/constraint.yaml", "constraint")
+		writeFile("gatekeeper/pkg1/artifacthub-pkg.yml", pkgMetadata)
+		writeFile("gatekeeper/pkg1/template.yaml", "template")
+		writeFile("gatekeeper/pkg1/suite.yaml", `tests: [{name: test1, constraint: "../../shared/constraint.yaml"}]`)
+		writeFile("kyverno/my-policy/artifacthub-pkg.yml", pkgMetadata)
+		writeFile("kyverno/my-policy/my-policy.yaml", "policy")
+		require.NoError(t, os.CopyFS(
+			filepath.Join(basePath, "olm"),
+			os.DirFS(filepath.Join("testdata", "lint", "test14", "pkgs")),
+		))
+		return basePath
+	}
+
+	t.Run("path located in a git repository", func(t *testing.T) {
+		t.Parallel()
+		basePath := setupPackages(t, true)
+
+		// Files located in the repository can be used, even when they are
+		// outside of the path provided
+		assert.NoError(t, runLint("gatekeeper", filepath.Join(basePath, "gatekeeper")))
+		assert.NoError(t, runLint("kyverno", filepath.Join(basePath, "kyverno", "my-policy")))
+		assert.NoError(t, runLint("olm", filepath.Join(basePath, "olm", "test-operator", "0.1.0")))
+
+		// The same applies when the repository is reached through a link
+		linkPath := filepath.Join(t.TempDir(), "link")
+		require.NoError(t, os.Symlink(basePath, linkPath))
+		assert.NoError(t, runLint("gatekeeper", filepath.Join(linkPath, "gatekeeper")))
+		assert.NoError(t, runLint("olm", filepath.Join(linkPath, "olm", "test-operator", "0.1.0")))
+	})
+
+	t.Run("path not located in a git repository", func(t *testing.T) {
+		t.Parallel()
+		basePath := setupPackages(t, false)
+
+		// Only files located in the path provided can be used
+		assert.Equal(t, errLintFailed, runLint("gatekeeper", filepath.Join(basePath, "gatekeeper")))
+		assert.NoError(t, runLint("kyverno", filepath.Join(basePath, "kyverno", "my-policy")))
+		assert.Equal(t, errNoPackagesFound, runLint("olm", filepath.Join(basePath, "olm", "test-operator", "0.1.0")))
+		assert.NoError(t, runLint("olm", filepath.Join(basePath, "olm")))
+	})
+
+	t.Run("path not found or not a directory", func(t *testing.T) {
+		t.Parallel()
+		basePath := setupPackages(t, false)
+		notFoundPath := filepath.Join(basePath, "not-found")
+		filePath := filepath.Join(basePath, "shared", "constraint.yaml")
+
+		for _, kind := range []string{"keptn", "helm", "helm-plugin", "olm"} {
+			assert.Equal(t, errNoPackagesFound, runLint(kind, notFoundPath), kind)
+			assert.Equal(t, errNoPackagesFound, runLint(kind, filePath), kind)
+		}
+		for _, kind := range []string{"krew", "tekton-task"} {
+			assert.ErrorIs(t, runLint(kind, notFoundPath), os.ErrNotExist, kind)
+		}
+		assert.EqualError(t, runLint("container", notFoundPath), "kind not supported yet")
+	})
+}
+
 func TestParseIgnoreEntries(t *testing.T) {
 	t.Parallel()
 

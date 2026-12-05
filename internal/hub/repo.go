@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"regexp"
 
 	helmrepo "helm.sh/helm/v3/pkg/repo"
@@ -328,7 +329,7 @@ type RepositoryManager interface {
 	Delete(ctx context.Context, name string) error
 	GetByID(ctx context.Context, repositoryID string, includeCredentials bool) (*Repository, error)
 	GetByName(ctx context.Context, name string, includeCredentials bool) (*Repository, error)
-	GetMetadata(r *Repository, basePath string) (*RepositoryMetadata, error)
+	GetMetadata(r *Repository, root *os.Root, basePath string) (*RepositoryMetadata, error)
 	GetPackagesDigest(ctx context.Context, repositoryID string) (map[string]string, error)
 	GetRemoteDigest(ctx context.Context, r *Repository) (string, error)
 	Search(ctx context.Context, input *SearchRepositoryInput) (*SearchRepositoryResult, error)

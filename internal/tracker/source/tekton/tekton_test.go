@@ -11,6 +11,7 @@ import (
 
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/pkg"
+	"github.com/artifacthub/hub/internal/tests"
 	"github.com/artifacthub/hub/internal/tracker/source"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
@@ -29,6 +30,7 @@ func TestTrackerSource(t *testing.T) {
 				Kind: hub.TektonTask,
 				Data: json.RawMessage(fmt.Sprintf(`{"versioning": "%s"}`, hub.TektonDirBasedVersioning)),
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path1",
 			Svc:      sw.Svc,
 		}
@@ -50,6 +52,7 @@ func TestTrackerSource(t *testing.T) {
 				Kind: hub.TektonTask,
 				Data: json.RawMessage(fmt.Sprintf(`{"versioning": "%s"}`, hub.TektonDirBasedVersioning)),
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path2",
 			Svc:      sw.Svc,
 		}
@@ -74,6 +77,7 @@ func TestTrackerSource(t *testing.T) {
 				URL:  "https://github.com/user/repo/path",
 				Data: json.RawMessage(fmt.Sprintf(`{"versioning": "%s"}`, hub.TektonDirBasedVersioning)),
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path3",
 			Svc:      sw.Svc,
 		}
@@ -177,6 +181,7 @@ func TestTrackerSource(t *testing.T) {
 				URL:  "https://github.com/user/repo/path",
 				Data: json.RawMessage(fmt.Sprintf(`{"versioning": "%s"}`, hub.TektonDirBasedVersioning)),
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path4",
 			Svc:      sw.Svc,
 		}
@@ -290,6 +295,7 @@ func TestTrackerSource(t *testing.T) {
 				URL:  "https://github.com/user/repo/path",
 				Data: json.RawMessage(fmt.Sprintf(`{"versioning": "%s"}`, hub.TektonDirBasedVersioning)),
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path5",
 			Svc:      sw.Svc,
 		}
@@ -387,7 +393,8 @@ func TestTrackerSource(t *testing.T) {
 				Kind: hub.TektonTask,
 				Data: json.RawMessage(fmt.Sprintf(`{"versioning": "%s"}`, hub.TektonDirBasedVersioning)),
 			},
-			BasePath: basePath,
+			Root:     tests.OpenRoot(t, basePath),
+			BasePath: ".",
 			Svc:      sw.Svc,
 		}
 
@@ -443,7 +450,8 @@ func TestTrackerSource(t *testing.T) {
 			RepositoryMetadata: &hub.RepositoryMetadata{
 				Ignore: []*hub.RepositoryIgnoreEntry{{Name: "task1", Version: `^0\.1\.0$`}},
 			},
-			BasePath: basePath,
+			Root:     tests.OpenRoot(t, repoPath),
+			BasePath: "catalog",
 			Svc:      sw.Svc,
 		}
 
@@ -493,6 +501,7 @@ func TestTrackerSourceIgnoredPackages(t *testing.T) {
 				RepositoryMetadata: &hub.RepositoryMetadata{
 					Ignore: []*hub.RepositoryIgnoreEntry{{Name: "task1", Version: tc.ignoredVersion}},
 				},
+				Root:     tests.OpenRoot(t, "."),
 				BasePath: "testdata/path3",
 				Svc:      sw.Svc,
 			}
@@ -504,6 +513,7 @@ func TestTrackerSourceIgnoredPackages(t *testing.T) {
 				var err error
 				expectedPackages, err = NewTrackerSource(&hub.TrackerSourceInput{
 					Repository: r,
+					Root:       tests.OpenRoot(t, "."),
 					BasePath:   "testdata/path3",
 					Svc:        sw.Svc,
 				}).GetPackagesAvailable()
@@ -532,9 +542,9 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			name: "github with packages path",
 			input: &PreparePackageInput{
 				R:        &hub.Repository{URL: "https://github.com/user/repo/path", Branch: "main"},
-				BasePath: "/tmp/repo/path",
+				BasePath: "path",
 				PkgName:  "task1",
-				PkgPath:  "/tmp/repo/path/task1/0.1",
+				PkgPath:  "path/task1/0.1",
 			},
 			expectedContentURL: "https://github.com/user/repo/raw/main/path/task1/0.1/task1.yaml",
 			expectedSourceURL:  "https://github.com/user/repo/blob/main/path/task1/0.1/task1.yaml",
@@ -543,9 +553,9 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			name: "gitlab subgroup with .git delimiter at repo root",
 			input: &PreparePackageInput{
 				R:        &hub.Repository{URL: "https://gitlab.com/testing-farm/integrations/tekton.git", Branch: "main"},
-				BasePath: "/tmp/repo",
+				BasePath: ".",
 				PkgName:  "pipeline1",
-				PkgPath:  "/tmp/repo/pipeline1/0.1",
+				PkgPath:  "pipeline1/0.1",
 			},
 			expectedContentURL: "https://gitlab.com/testing-farm/integrations/tekton/-/raw/main/pipeline1/0.1/pipeline1.yaml",
 			expectedSourceURL:  "https://gitlab.com/testing-farm/integrations/tekton/-/blob/main/pipeline1/0.1/pipeline1.yaml",
@@ -554,9 +564,9 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			name: "bitbucket",
 			input: &PreparePackageInput{
 				R:        &hub.Repository{URL: "https://bitbucket.org/user/repo/tasks"},
-				BasePath: "/tmp/repo/tasks",
+				BasePath: "tasks",
 				PkgName:  "task1",
-				PkgPath:  "/tmp/repo/tasks/task1/0.1",
+				PkgPath:  "tasks/task1/0.1",
 			},
 			expectedContentURL: "https://bitbucket.org/user/repo/raw/master/tasks/task1/0.1/task1.yaml",
 			expectedSourceURL:  "https://bitbucket.org/user/repo/src/master/tasks/task1/0.1/task1.yaml",
@@ -565,9 +575,9 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			name: "codeberg branch based",
 			input: &PreparePackageInput{
 				R:        &hub.Repository{URL: "https://codeberg.org/user/repo/tasks", Branch: "main"},
-				BasePath: "/tmp/repo/tasks",
+				BasePath: "tasks",
 				PkgName:  "task1",
-				PkgPath:  "/tmp/repo/tasks/task1/0.1",
+				PkgPath:  "tasks/task1/0.1",
 			},
 			expectedContentURL: "https://codeberg.org/user/repo/raw/branch/main/tasks/task1/0.1/task1.yaml",
 			expectedSourceURL:  "https://codeberg.org/user/repo/src/branch/main/tasks/task1/0.1/task1.yaml",
@@ -577,9 +587,9 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			input: &PreparePackageInput{
 				R:        &hub.Repository{URL: "https://codeberg.org/user/repo"},
 				Tag:      "v0.1.0",
-				BasePath: "/tmp/repo",
+				BasePath: ".",
 				PkgName:  "task1",
-				PkgPath:  "/tmp/repo/task1",
+				PkgPath:  "task1",
 			},
 			expectedContentURL: "https://codeberg.org/user/repo/raw/tag/v0.1.0/task1/task1.yaml",
 			expectedSourceURL:  "https://codeberg.org/user/repo/src/tag/v0.1.0/task1/task1.yaml",
@@ -588,9 +598,9 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			name: "gitea branch based",
 			input: &PreparePackageInput{
 				R:        &hub.Repository{URL: "https://gitea.com/user/repo.git/tasks", Branch: "main"},
-				BasePath: "/tmp/repo/tasks",
+				BasePath: "tasks",
 				PkgName:  "task1",
-				PkgPath:  "/tmp/repo/tasks/task1/0.1",
+				PkgPath:  "tasks/task1/0.1",
 			},
 			expectedContentURL: "https://gitea.com/user/repo/raw/branch/main/tasks/task1/0.1/task1.yaml",
 			expectedSourceURL:  "https://gitea.com/user/repo/src/branch/main/tasks/task1/0.1/task1.yaml",
@@ -599,9 +609,9 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			name: "gitee",
 			input: &PreparePackageInput{
 				R:        &hub.Repository{URL: "https://gitee.com/user/repo/tasks"},
-				BasePath: "/tmp/repo/tasks",
+				BasePath: "tasks",
 				PkgName:  "task1",
-				PkgPath:  "/tmp/repo/tasks/task1/0.1",
+				PkgPath:  "tasks/task1/0.1",
 			},
 			expectedContentURL: "https://gitee.com/user/repo/raw/master/tasks/task1/0.1/task1.yaml",
 			expectedSourceURL:  "https://gitee.com/user/repo/blob/master/tasks/task1/0.1/task1.yaml",
@@ -610,9 +620,9 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			name: "sourcehut",
 			input: &PreparePackageInput{
 				R:        &hub.Repository{URL: "https://git.sr.ht/~user/repo/tasks", Branch: "main"},
-				BasePath: "/tmp/repo/tasks",
+				BasePath: "tasks",
 				PkgName:  "task1",
-				PkgPath:  "/tmp/repo/tasks/task1/0.1",
+				PkgPath:  "tasks/task1/0.1",
 			},
 			expectedContentURL: "https://git.sr.ht/~user/repo/blob/main/tasks/task1/0.1/task1.yaml",
 			expectedSourceURL:  "https://git.sr.ht/~user/repo/tree/main/item/tasks/task1/0.1/task1.yaml",
@@ -621,9 +631,9 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			name: "codeberg with reserved char in branch name",
 			input: &PreparePackageInput{
 				R:        &hub.Repository{URL: "https://CODEBERG.ORG/user/repo/tasks", Branch: "release#1"},
-				BasePath: "/tmp/repo/tasks",
+				BasePath: "tasks",
 				PkgName:  "task1",
-				PkgPath:  "/tmp/repo/tasks/task1/0.1",
+				PkgPath:  "tasks/task1/0.1",
 			},
 			expectedContentURL: "https://CODEBERG.ORG/user/repo/raw/branch/release%231/tasks/task1/0.1/task1.yaml",
 			expectedSourceURL:  "https://CODEBERG.ORG/user/repo/src/branch/release%231/tasks/task1/0.1/task1.yaml",
@@ -632,9 +642,9 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			name: "self-hosted unknown provider returns empty links",
 			input: &PreparePackageInput{
 				R:        &hub.Repository{URL: "https://git.example.com/org/team/repo.git/tasks"},
-				BasePath: "/tmp/repo/tasks",
+				BasePath: "tasks",
 				PkgName:  "task1",
-				PkgPath:  "/tmp/repo/tasks/task1/0.1",
+				PkgPath:  "tasks/task1/0.1",
 			},
 			expectedContentURL: "",
 			expectedSourceURL:  "",
@@ -650,4 +660,38 @@ func TestPrepareContentAndSourceLinks(t *testing.T) {
 			assert.Equal(t, tc.expectedSourceURL, sourceURL)
 		})
 	}
+}
+
+func TestGetManifestFileOutsideRepository(t *testing.T) {
+	t.Parallel()
+
+	// Setup a repository whose task manifest file is a link to a valid one
+	// located outside of it
+	tmpDir := t.TempDir()
+	require.NoError(t, os.CopyFS(filepath.Join(tmpDir, "outside"), os.DirFS("testdata/path3")))
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "repo", "task1", "0.1"), 0o755))
+	require.NoError(t, os.Symlink(
+		"../../../outside/task1/0.1/task1.yaml",
+		filepath.Join(tmpDir, "repo", "task1", "0.1", "task1.yaml"),
+	))
+
+	// The manifest file can only be read from the root it is located in
+	manifest, manifestRaw, err := GetManifest(
+		hub.TektonTask,
+		"task1",
+		tests.OpenRoot(t, filepath.Join(tmpDir, "outside")),
+		"task1/0.1",
+	)
+	assert.NoError(t, err)
+	assert.NotNil(t, manifest)
+	assert.NotEmpty(t, manifestRaw)
+	manifest, manifestRaw, err = GetManifest(
+		hub.TektonTask,
+		"task1",
+		tests.OpenRoot(t, filepath.Join(tmpDir, "repo")),
+		"task1/0.1",
+	)
+	assert.Error(t, err)
+	assert.Nil(t, manifest)
+	assert.Empty(t, manifestRaw)
 }

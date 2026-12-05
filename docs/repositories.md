@@ -40,6 +40,7 @@ This guide also contains additional information about the following repositories
   - [Official status](#official-status)
   - [Ownership claim](#ownership-claim)
   - [Private repositories](#private-repositories)
+  - [Repository files](#repository-files)
 
 ## Verified publisher
 
@@ -87,3 +88,13 @@ Once the repository metadata file has been set up, you can proceed from the Arti
 Artifact Hub supports adding private repositories. By default this feature is disabled, but you can enable it in your own Artifact Hub deployment setting the `hub.server.allowPrivateRepositories` configuration setting to `true`. When enabled, you'll be allowed to add the authentication credentials for the repository in the add/update repository modal in the control panel. Credentials are not exposed in the Artifact Hub UI, so users will need to get them separately. The installation instructions modal will display a warning to users when the package displayed belongs to a private repository.
 
 *Please note that this feature is not enabled in `artifacthub.io`.*
+
+## Repository files
+
+Artifact Hub applies the following rules when processing repositories:
+
+- In repositories kinds whose packages are read from a git repository, only files located in the repository are read. Paths provided in metadata files (like the `logoPath` field in the package metadata file, or the objects referenced from a Gatekeeper suite file) and symbolic links must not point to a location outside of the repository.
+- Files larger than 10 MiB read from a git repository are not processed. This limit also applies to the total size of the files collected for a package when their number is not fixed (like policies files or the files referenced from a Gatekeeper suite file).
+- Packages names cannot be `.` or contain `/`, `\` or `..`.
+
+Files that do not comply with these rules are not read, and packages using an invalid name are not registered. This may prevent the affected packages from being listed.

@@ -43,6 +43,10 @@ go install
 
 Please run `ah help` for more information about the different subcommands and the options available.
 
+### Files used by packages
+
+As it happens when your repository is processed by Artifact Hub, the linter only reads files located in the git repository the path provided belongs to (e.g. a logo image or the files referenced from a Gatekeeper suite file can be located outside of that path, but not outside of the repository). When the path provided is not located in a git repository, only files located in that path are read. Please see the [repositories guide](https://github.com/artifacthub/hub/blob/master/docs/repositories.md#repository-files) for more details.
+
 ### Linting Tekton catalogs using git-based versioning
 
 When linting Tekton catalogs that use the git-based versioning option (`--tekton-versioning git`), `ah` checks out each semver tag available in the git repository to process the corresponding version of the packages, restoring the original `HEAD` once it's done. Please note that:

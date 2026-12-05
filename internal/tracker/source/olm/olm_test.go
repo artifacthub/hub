@@ -2,6 +2,7 @@ package olm
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/artifacthub/hub/internal/hub"
@@ -9,6 +10,7 @@ import (
 	"github.com/artifacthub/hub/internal/tests"
 	"github.com/artifacthub/hub/internal/tracker/source"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTrackerSource(t *testing.T) {
@@ -112,6 +114,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path1",
 			Svc:        sw.Svc,
 		}
@@ -130,6 +133,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path2",
 			Svc:        sw.Svc,
 		}
@@ -150,6 +154,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path3",
 			Svc:        sw.Svc,
 		}
@@ -170,6 +175,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path4",
 			Svc:        sw.Svc,
 		}
@@ -196,6 +202,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path4",
 			Svc:        sw.Svc,
 		}
@@ -221,6 +228,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path5",
 			Svc:        sw.Svc,
 		}
@@ -270,6 +278,7 @@ func TestTrackerSource(t *testing.T) {
 			RepositoryMetadata: &hub.RepositoryMetadata{
 				Ignore: []*hub.RepositoryIgnoreEntry{{Name: "test-operator", Version: `^0\.1\.0$`}},
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path4",
 			Svc:      sw.Svc,
 		}
@@ -291,6 +300,7 @@ func TestTrackerSource(t *testing.T) {
 			RepositoryMetadata: &hub.RepositoryMetadata{
 				Ignore: []*hub.RepositoryIgnoreEntry{{Name: "test-operator", Version: `^0\.2\.0$`}},
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path4",
 			Svc:      sw.Svc,
 		}
@@ -319,6 +329,7 @@ func TestTrackerSource(t *testing.T) {
 			RepositoryMetadata: &hub.RepositoryMetadata{
 				Ignore: []*hub.RepositoryIgnoreEntry{{Name: "test-operator", Version: `^0\.2\.0$`}},
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path5",
 			Svc:      sw.Svc,
 		}
@@ -351,5 +362,43 @@ func TestTrackerSource(t *testing.T) {
 		}, packages)
 		assert.NoError(t, err)
 		sw.AssertExpectations(t)
+	})
+}
+
+func TestGetMetadataFilesOutsideRepository(t *testing.T) {
+	t.Parallel()
+
+	// Setup a valid operator repository (repo1), plus another one that tries
+	// to use a file located in it (repo2)
+	tmpDir := t.TempDir()
+	require.NoError(t, os.CopyFS(filepath.Join(tmpDir, "repo1"), os.DirFS("testdata/path4/test-operator")))
+	require.NoError(t, os.CopyFS(filepath.Join(tmpDir, "repo2"), os.DirFS("testdata/path4/test-operator")))
+	csvFile := "test-operator.v0.1.0.clusterserviceversion.yaml"
+	require.NoError(t, os.Remove(filepath.Join(tmpDir, "repo2", "0.1.0", csvFile)))
+	require.NoError(t, os.Symlink(
+		filepath.Join("..", "..", "repo1", "0.1.0", csvFile),
+		filepath.Join(tmpDir, "repo2", "0.1.0", csvFile),
+	))
+
+	t.Run("package version found in repository", func(t *testing.T) {
+		t.Parallel()
+		md, err := GetMetadata(tests.OpenRoot(t, filepath.Join(tmpDir, "repo1")), "0.1.0")
+		require.NoError(t, err)
+		require.NotNil(t, md)
+		assert.Equal(t, "test-operator", md.Name)
+	})
+
+	t.Run("package manifest located in the parent of the repository is not used", func(t *testing.T) {
+		t.Parallel()
+		md, err := GetMetadata(tests.OpenRoot(t, filepath.Join(tmpDir, "repo1", "0.1.0")), ".")
+		assert.NoError(t, err)
+		assert.Nil(t, md)
+	})
+
+	t.Run("csv file is a link to a file outside the repository", func(t *testing.T) {
+		t.Parallel()
+		md, err := GetMetadata(tests.OpenRoot(t, filepath.Join(tmpDir, "repo2")), "0.1.0")
+		assert.ErrorContains(t, err, "error reading csv file")
+		assert.Nil(t, md)
 	})
 }
