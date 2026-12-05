@@ -2,12 +2,16 @@ package krew
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/pkg"
+	"github.com/artifacthub/hub/internal/tests"
 	"github.com/artifacthub/hub/internal/tracker/source"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,6 +23,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path1",
 			Svc:        sw.Svc,
 		}
@@ -37,6 +42,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path2",
 			Svc:        sw.Svc,
 		}
@@ -57,6 +63,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path3",
 			Svc:        sw.Svc,
 		}
@@ -77,6 +84,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path4",
 			Svc:        sw.Svc,
 		}
@@ -179,6 +187,7 @@ func TestTrackerSourceIgnoredPackages(t *testing.T) {
 				RepositoryMetadata: &hub.RepositoryMetadata{
 					Ignore: []*hub.RepositoryIgnoreEntry{{Name: "test-plugin", Version: tc.ignoredVersion}},
 				},
+				Root:     tests.OpenRoot(t, "."),
 				BasePath: "testdata/path4",
 				Svc:      sw.Svc,
 			}
@@ -190,6 +199,7 @@ func TestTrackerSourceIgnoredPackages(t *testing.T) {
 				var err error
 				expectedPackages, err = NewTrackerSource(&hub.TrackerSourceInput{
 					Repository: r,
+					Root:       tests.OpenRoot(t, "."),
 					BasePath:   "testdata/path4",
 					Svc:        sw.Svc,
 				}).GetPackagesAvailable()
@@ -200,6 +210,68 @@ func TestTrackerSourceIgnoredPackages(t *testing.T) {
 			packages, err := NewTrackerSource(i).GetPackagesAvailable()
 			assert.Equal(t, expectedPackages, packages)
 			assert.NoError(t, err)
+			sw.AssertExpectations(t)
+		})
+	}
+}
+
+func TestTrackerSourceFilesOutsideRepository(t *testing.T) {
+	t.Parallel()
+
+	// Setup some repositories that use links to get to a valid plugin manifest
+	// file, located in one of them (repo1)
+	tmpDir := t.TempDir()
+	require.NoError(t, os.CopyFS(filepath.Join(tmpDir, "repo1"), os.DirFS("testdata/path4")))
+	for _, repo := range []string{"repo2", "repo3", "repo4"} {
+		require.NoError(t, os.Mkdir(filepath.Join(tmpDir, repo), 0o755))
+	}
+	require.NoError(t, os.Symlink("../repo1/plugins", filepath.Join(tmpDir, "repo2", "plugins")))
+	require.NoError(t, os.Mkdir(filepath.Join(tmpDir, "repo3", "plugins"), 0o755))
+	require.NoError(t, os.Symlink(
+		"../../repo1/plugins/manifest.yaml",
+		filepath.Join(tmpDir, "repo3", "plugins", "manifest.yaml"),
+	))
+	require.NoError(t, os.CopyFS(filepath.Join(tmpDir, "repo4", "other"), os.DirFS("testdata/path4/plugins")))
+	require.NoError(t, os.Symlink("other", filepath.Join(tmpDir, "repo4", "plugins")))
+
+	testCases := []struct {
+		desc             string
+		repo             string
+		expectedPackages int
+		expectedErr      string
+		expectedWarning  string
+	}{
+		{"regular plugins directory and manifest file", "repo1", 1, "", ""},
+		{"plugins directory is a link to a directory outside the repository", "repo2", 0, "error reading plugins directory: ", ""},
+		{"manifest is a link to a file outside the repository", "repo3", 0, "", "error getting package manifest (path: plugins/manifest.yaml): error reading plugin manifest file: "},
+		{"plugins directory is a link to a directory inside the repository", "repo4", 1, "", ""},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+
+			// Setup services and expectations
+			sw := source.NewTestsServicesWrapper()
+			i := &hub.TrackerSourceInput{
+				Repository: &hub.Repository{},
+				Root:       tests.OpenRoot(t, filepath.Join(tmpDir, tc.repo)),
+				BasePath:   ".",
+				Svc:        sw.Svc,
+			}
+			if tc.expectedWarning != "" {
+				sw.Ec.On("Append", i.Repository.RepositoryID, mock.MatchedBy(func(err string) bool {
+					return strings.HasPrefix(err, tc.expectedWarning)
+				})).Return()
+			}
+
+			// Run test and check expectations
+			packages, err := NewTrackerSource(i).GetPackagesAvailable()
+			if tc.expectedErr != "" {
+				assert.ErrorContains(t, err, tc.expectedErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Len(t, packages, tc.expectedPackages)
 			sw.AssertExpectations(t)
 		})
 	}

@@ -1024,6 +1024,12 @@ func TestRegister(t *testing.T) {
 				&hub.Package{},
 			},
 			{
+				`invalid name (it cannot be "." or contain "/", "\" or "..")`,
+				&hub.Package{
+					Name: "../package1",
+				},
+			},
+			{
 				"invalid alternative name (must be a subset or superset of the name)",
 				&hub.Package{
 					Name:            "package1",

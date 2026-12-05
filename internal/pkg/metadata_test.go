@@ -3,32 +3,62 @@ package pkg
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 
 	"github.com/artifacthub/hub/internal/hub"
+	"github.com/artifacthub/hub/internal/tests"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetPackageMetadata(t *testing.T) {
+	root := tests.OpenRoot(t, "testdata")
+
 	t.Run("error reading package metadata file", func(t *testing.T) {
 		t.Parallel()
-		_, err := GetPackageMetadata(hub.Keptn, "testdata/not-exists")
+		_, err := GetPackageMetadata(hub.Keptn, root, "not-exists")
 		assert.Error(t, err)
-		assert.Equal(t, "error reading package metadata file: open testdata/not-exists.yaml: no such file or directory", err.Error())
+		assert.Equal(t, "error reading package metadata file: no such file or directory", err.Error())
 		assert.True(t, errors.Is(err, os.ErrNotExist))
+	})
+
+	t.Run("metadata file that exists but cannot be read", func(t *testing.T) {
+		t.Parallel()
+
+		// Setup some packages whose .yml metadata file is a directory
+		tmpDir := t.TempDir()
+		validMetadata, err := os.ReadFile("testdata/valid1.yml")
+		require.NoError(t, err)
+		for _, dir := range []string{"pkg1/artifacthub-pkg.yml", "pkg2/artifacthub-pkg.yml"} {
+			require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, dir), 0o755))
+		}
+		mdFile := filepath.Join(tmpDir, "pkg2", "artifacthub-pkg.yaml")
+		require.NoError(t, os.WriteFile(mdFile, validMetadata, 0o600)) // #nosec G703 -- test path is under t.TempDir()
+		tmpRoot := tests.OpenRoot(t, tmpDir)
+
+		// The error is reported when the .yaml file does not exist
+		_, err = GetPackageMetadata(hub.Keptn, tmpRoot, "pkg1/artifacthub-pkg")
+		assert.EqualError(t, err, "error reading package metadata file: not a regular file")
+		assert.NotErrorIs(t, err, os.ErrNotExist)
+
+		// The .yaml file is used when available
+		md, err := GetPackageMetadata(hub.Keptn, tmpRoot, "pkg2/artifacthub-pkg")
+		assert.NoError(t, err)
+		assert.NotNil(t, md)
 	})
 
 	t.Run("error unmarshaling package metadata file", func(t *testing.T) {
 		t.Parallel()
-		_, err := GetPackageMetadata(hub.Keptn, "testdata/invalid")
+		_, err := GetPackageMetadata(hub.Keptn, root, "invalid")
 		assert.Error(t, err)
 		assert.Equal(t, "error unmarshaling package metadata file: yaml: line 2: found unexpected end of stream", err.Error())
 	})
 
 	t.Run("error validating package metadata file", func(t *testing.T) {
 		t.Parallel()
-		md, err := GetPackageMetadata(hub.Keptn, "testdata/no-version")
+		md, err := GetPackageMetadata(hub.Keptn, root, "no-version")
 		assert.Error(t, err)
 		assert.Equal(t, "error validating package metadata file: 5 errors occurred:\n\t* invalid metadata: version not provided\n\t* invalid metadata: name not provided\n\t* invalid metadata: display name not provided\n\t* invalid metadata: createdAt not provided\n\t* invalid metadata: description not provided\n\n", err.Error())
 		assert.NotNil(t, md)
@@ -36,13 +66,13 @@ func TestGetPackageMetadata(t *testing.T) {
 
 	t.Run("success with .yml", func(t *testing.T) {
 		t.Parallel()
-		_, err := GetPackageMetadata(hub.Keptn, "testdata/valid1")
+		_, err := GetPackageMetadata(hub.Keptn, root, "valid1")
 		assert.NoError(t, err)
 	})
 
 	t.Run("success with .yaml", func(t *testing.T) {
 		t.Parallel()
-		_, err := GetPackageMetadata(hub.Keptn, "testdata/valid2")
+		_, err := GetPackageMetadata(hub.Keptn, root, "valid2")
 		assert.NoError(t, err)
 	})
 }
@@ -240,6 +270,19 @@ func TestValidatePackageMetadata(t *testing.T) {
 				},
 				[]string{
 					"invalid metadata: name not provided",
+					"invalid metadata: display name not provided",
+					"invalid metadata: createdAt not provided",
+					"invalid metadata: description not provided",
+				},
+			},
+			{
+				hub.Keptn,
+				&hub.PackageMetadata{
+					Version: "1.0.0",
+					Name:    "../pkg1",
+				},
+				[]string{
+					`invalid metadata: invalid name (it cannot be "." or contain "/", "\" or "..")`,
 					"invalid metadata: display name not provided",
 					"invalid metadata: createdAt not provided",
 					"invalid metadata: description not provided",
@@ -918,6 +961,29 @@ func TestValidatePackageMetadata(t *testing.T) {
 				err := ValidatePackageMetadata(tc.kind, tc.md)
 				assert.Nil(t, err)
 			})
+		}
+	})
+}
+
+func TestValidateName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("valid names", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"pkg1", "my-pkg_1.0", "My Package", ".pkg"} {
+			assert.NoError(t, ValidateName(name), name)
+		}
+	})
+
+	t.Run("name not provided", func(t *testing.T) {
+		t.Parallel()
+		assert.EqualError(t, ValidateName(""), "name not provided")
+	})
+
+	t.Run("invalid names", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{".", "..", "../pkg1", "dir/pkg1", `dir\pkg1`, "pkg..1", "/pkg1"} {
+			assert.EqualError(t, ValidateName(name), `invalid name (it cannot be "." or contain "/", "\" or "..")`, name)
 		}
 	})
 }

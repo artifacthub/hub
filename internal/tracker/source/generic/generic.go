@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -85,7 +86,16 @@ const (
 	// radiusTFRecipeVariables represents the filename that contains the
 	// variables used by the Radius recipe file in Terraform format.
 	radiusTFRecipeVariables = "variables.tf"
+
+	// maxFilesSize represents the maximum total size allowed for the files
+	// collected for a package when the repository controls how many of them
+	// are read (e.g. files with a given suffix, Gatekeeper examples).
+	maxFilesSize = util.MaxFileSize
 )
+
+// ErrFilesSizeLimitExceeded indicates that the total size of the files
+// collected for a package is larger than the maximum allowed.
+var ErrFilesSizeLimitExceeded = errors.New("files total size limit exceeded")
 
 // TrackerSource is a hub.TrackerSource implementation used by several kinds
 // of repositories.
@@ -103,7 +113,11 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 	packagesAvailable := make(map[string]*hub.Package)
 
 	// Walk the path provided looking for available packages
-	err := filepath.Walk(s.i.BasePath, func(pkgPath string, info os.FileInfo, err error) error {
+	fsys, err := fs.Sub(s.i.Root.FS(), s.i.BasePath)
+	if err != nil {
+		return nil, err
+	}
+	err = fs.WalkDir(fsys, ".", func(relativePath string, d fs.DirEntry, err error) error {
 		// Return ASAP if context is cancelled
 		select {
 		case <-s.i.Svc.Ctx.Done():
@@ -113,14 +127,16 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 
 		// If an error is raised while visiting a path or the path is not a
 		// directory, we skip it
-		if err != nil || !info.IsDir() {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
 
 		// Get package version metadata
+		pkgPath := path.Join(s.i.BasePath, relativePath)
 		md, err := pkg.GetPackageMetadata(
 			s.i.Repository.Kind,
-			filepath.Join(pkgPath, hub.PackageMetadataFile),
+			s.i.Root,
+			path.Join(pkgPath, hub.PackageMetadataFile),
 		)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
@@ -130,7 +146,7 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 		}
 
 		// Prepare and store package version
-		p, err := PreparePackage(s.i.Repository, md, pkgPath)
+		p, err := PreparePackage(s.i.Repository, md, s.i.Root, pkgPath)
 		if err != nil {
 			s.warn(err)
 			return nil
@@ -141,7 +157,9 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 			return nil
 		}
 
-		p.RelativePath = strings.TrimPrefix(pkgPath, s.i.BasePath)
+		if relativePath != "." {
+			p.RelativePath = "/" + relativePath
+		}
 		packagesAvailable[pkg.BuildKey(p)] = p
 
 		// Prepare and store logo image when available
@@ -190,9 +208,9 @@ func (s *TrackerSource) prepareLogoImage(md *hub.PackageMetadata, pkgPath string
 
 	// Store logo image when available
 	if md.LogoPath != "" {
-		data, err := os.ReadFile(filepath.Join(pkgPath, md.LogoPath))
+		data, err := util.ReadFile(s.i.Root, path.Join(pkgPath, md.LogoPath))
 		if err != nil {
-			return "", fmt.Errorf("error reading logo image: %w", err)
+			return "", fmt.Errorf("error reading logo image (%s): %w", md.LogoPath, err)
 		}
 		logoImageID, err = s.i.Svc.Is.SaveImage(s.i.Svc.Ctx, data)
 		if err != nil && !errors.Is(err, image.ErrFormat) {
@@ -216,8 +234,13 @@ func (s *TrackerSource) warn(err error) {
 }
 
 // PreparePackage prepares a package version using the metadata and the files
-// in the path provided.
-func PreparePackage(r *hub.Repository, md *hub.PackageMetadata, pkgPath string) (*hub.Package, error) {
+// in the path provided, which must be relative to the given root.
+func PreparePackage(
+	r *hub.Repository,
+	md *hub.PackageMetadata,
+	root *os.Root,
+	pkgPath string,
+) (*hub.Package, error) {
 	// Prepare package from metadata
 	p, err := pkg.PreparePackageFromMetadata(md)
 	if err != nil {
@@ -228,7 +251,7 @@ func PreparePackage(r *hub.Repository, md *hub.PackageMetadata, pkgPath string) 
 	// If the readme content hasn't been provided in the metadata file, try to
 	// get it from the README.md file.
 	if p.Readme == "" {
-		readme, err := util.ReadRegularFile(filepath.Join(pkgPath, "README.md"))
+		readme, err := util.ReadFile(root, path.Join(pkgPath, "README.md"))
 		if err == nil {
 			p.Readme = string(readme)
 		}
@@ -239,21 +262,21 @@ func PreparePackage(r *hub.Repository, md *hub.PackageMetadata, pkgPath string) 
 	var kindData map[string]interface{}
 	switch r.Kind {
 	case hub.ArgoTemplate:
-		kindData, err = prepareArgoTemplateData(pkgPath)
+		kindData, err = prepareArgoTemplateData(root, pkgPath)
 	case hub.Falco:
-		kindData, err = prepareFalcoData(pkgPath, ignorer)
+		kindData, err = prepareFalcoData(root, pkgPath, ignorer)
 	case hub.Gatekeeper:
-		kindData, err = prepareGatekeeperData(pkgPath)
+		kindData, err = prepareGatekeeperData(root, pkgPath)
 	case hub.KubeArmor:
-		kindData, err = prepareKubeArmorData(pkgPath, ignorer)
+		kindData, err = prepareKubeArmorData(root, pkgPath, ignorer)
 	case hub.Kyverno:
-		kindData, err = prepareKyvernoData(pkgPath, p.Name)
+		kindData, err = prepareKyvernoData(root, pkgPath, p.Name)
 	case hub.Meshery:
-		kindData, err = prepareMesheryData(pkgPath)
+		kindData, err = prepareMesheryData(root, pkgPath)
 	case hub.OPA:
-		kindData, err = prepareOPAData(pkgPath, ignorer)
+		kindData, err = prepareOPAData(root, pkgPath, ignorer)
 	case hub.Radius:
-		kindData, err = prepareRadiusData(pkgPath)
+		kindData, err = prepareRadiusData(root, pkgPath)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("error preparing package %s version %s data: %w", md.Name, md.Version, err)
@@ -273,10 +296,10 @@ func PreparePackage(r *hub.Repository, md *hub.PackageMetadata, pkgPath string) 
 
 // prepareArgoTemplateData reads and formats Argo templates specific data
 // available in the path provided, returning the resulting data structure.
-func prepareArgoTemplateData(pkgPath string) (map[string]interface{}, error) {
+func prepareArgoTemplateData(root *os.Root, pkgPath string) (map[string]interface{}, error) {
 	// Read manifests file
 	manifestsPath := path.Join(pkgPath, argoTemplateManifests)
-	template, err := util.ReadRegularFile(manifestsPath)
+	template, err := util.ReadFile(root, manifestsPath)
 	if err != nil {
 		return nil, fmt.Errorf("error reading argo template manifests: %w", err)
 	}
@@ -289,9 +312,13 @@ func prepareArgoTemplateData(pkgPath string) (map[string]interface{}, error) {
 
 // prepareFalcoData reads and formats Falco specific data available in the path
 // provided, returning the resulting data structure.
-func prepareFalcoData(pkgPath string, ignorer ignore.IgnoreParser) (map[string]interface{}, error) {
+func prepareFalcoData(
+	root *os.Root,
+	pkgPath string,
+	ignorer ignore.IgnoreParser,
+) (map[string]interface{}, error) {
 	// Read rules files
-	files, err := GetFilesWithSuffix(falcoRulesSuffix, pkgPath, ignorer)
+	files, err := GetFilesWithSuffix(falcoRulesSuffix, root, pkgPath, ignorer)
 	if err != nil {
 		return nil, fmt.Errorf("error getting falco rules files: %w", err)
 	}
@@ -307,49 +334,63 @@ func prepareFalcoData(pkgPath string, ignorer ignore.IgnoreParser) (map[string]i
 
 // prepareGatekeeperData reads and formats Gatekeeper specific data available
 // in the path provided, returning the resulting data structure.
-func prepareGatekeeperData(pkgPath string) (map[string]interface{}, error) {
+func prepareGatekeeperData(root *os.Root, pkgPath string) (map[string]interface{}, error) {
 	// Read template file
 	templatePath := path.Join(pkgPath, "template.yaml")
-	template, err := util.ReadRegularFile(templatePath)
+	template, err := util.ReadFile(root, templatePath)
 	if err != nil {
 		return nil, fmt.Errorf("error reading gatekeeper template file: %w", err)
 	}
 
 	// Read examples
 	var examples []*GKExample
+	var examplesSize int
+	readExampleFile := func(name string) (string, error) {
+		content, err := util.ReadFile(root, path.Join(pkgPath, name))
+		if err != nil {
+			return "", err
+		}
+		if examplesSize += len(content); examplesSize > maxFilesSize {
+			return "", ErrFilesSizeLimitExceeded
+		}
+		return string(content), nil
+	}
 	suitePath := path.Join(pkgPath, "suite.yaml")
-	suiteYaml, err := util.ReadRegularFile(suitePath)
+	suiteYaml, err := util.ReadFile(root, suitePath)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("error reading gatekeeper suite: %w", err)
 		}
 	} else {
-		var suite *GKSuite
+		var suite GKSuite
 		if err := yaml.Unmarshal(suiteYaml, &suite); err != nil {
 			return nil, fmt.Errorf("error reading parsing suite file: %w", err)
 		}
 		for _, t := range suite.Tests {
 			var cases []*GKExampleCase
 			if t.Constraint != "" {
-				content, err := util.ReadRegularFile(path.Join(pkgPath, t.Constraint))
+				content, err := readExampleFile(t.Constraint)
 				if err != nil {
 					return nil, fmt.Errorf("error reading constraint file (%s): %w", t.Constraint, err)
 				}
 				cases = append(cases, &GKExampleCase{
 					Name:    "constraint",
 					Path:    t.Constraint,
-					Content: string(content),
+					Content: content,
 				})
 			}
 			for _, c := range t.Cases {
-				content, err := util.ReadRegularFile(path.Join(pkgPath, c.Object))
+				if c == nil {
+					continue
+				}
+				content, err := readExampleFile(c.Object)
 				if err != nil {
 					return nil, fmt.Errorf("error reading example file (%s): %w", c.Object, err)
 				}
 				cases = append(cases, &GKExampleCase{
 					Name:    c.Name,
 					Path:    c.Object,
-					Content: string(content),
+					Content: content,
 				})
 			}
 			examples = append(examples, &GKExample{
@@ -368,9 +409,13 @@ func prepareGatekeeperData(pkgPath string) (map[string]interface{}, error) {
 
 // prepareKubeArmorData reads and formats KubeArmor specific data available in
 // the path provided, returning the resulting data structure.
-func prepareKubeArmorData(pkgPath string, ignorer ignore.IgnoreParser) (map[string]interface{}, error) {
+func prepareKubeArmorData(
+	root *os.Root,
+	pkgPath string,
+	ignorer ignore.IgnoreParser,
+) (map[string]interface{}, error) {
 	// Read policies files
-	policies, err := GetFilesWithSuffix(kubeArmorPoliciesSuffix, pkgPath, ignorer)
+	policies, err := GetFilesWithSuffix(kubeArmorPoliciesSuffix, root, pkgPath, ignorer)
 	if err != nil {
 		return nil, fmt.Errorf("error getting kubearmor policies files: %w", err)
 	}
@@ -383,15 +428,20 @@ func prepareKubeArmorData(pkgPath string, ignorer ignore.IgnoreParser) (map[stri
 
 // prepareKyernoData reads and formats Kyverno specific data available in the
 // path provided, returning the resulting data structure.
-func prepareKyvernoData(pkgPath, pkgName string) (map[string]interface{}, error) {
-	// Read policy file
-	policyPath := path.Join(pkgPath, path.Base(pkgPath)+".yaml")
-	if _, err := os.Stat(policyPath); os.IsNotExist(err) {
+func prepareKyvernoData(root *os.Root, pkgPath, pkgName string) (map[string]interface{}, error) {
+	// Read policy file, which can be named after the package directory or
+	// the package name
+	dirName := path.Base(pkgPath)
+	if dirName == "." {
+		dirName = filepath.Base(root.Name())
+	}
+	policyPath := path.Join(pkgPath, dirName+".yaml")
+	if _, err := root.Stat(policyPath); errors.Is(err, os.ErrNotExist) {
 		policyPath = path.Join(pkgPath, pkgName+".yaml")
 	}
-	policy, err := util.ReadRegularFile(policyPath)
+	policy, err := util.ReadFile(root, policyPath)
 	if err != nil {
-		return nil, fmt.Errorf("error reading kyverno policy file: %w", err)
+		return nil, fmt.Errorf("error reading kyverno policy file (%s): %w", path.Base(policyPath), err)
 	}
 
 	// Return package data field
@@ -402,10 +452,10 @@ func prepareKyvernoData(pkgPath, pkgName string) (map[string]interface{}, error)
 
 // prepareMesheryData reads and formats Meshery designs specific data available
 // in the path provided, returning the resulting data structure.
-func prepareMesheryData(pkgPath string) (map[string]interface{}, error) {
+func prepareMesheryData(root *os.Root, pkgPath string) (map[string]interface{}, error) {
 	// Read design file
 	designPath := path.Join(pkgPath, mesheryDesignFile)
-	design, err := util.ReadRegularFile(designPath)
+	design, err := util.ReadFile(root, designPath)
 	if err != nil {
 		return nil, fmt.Errorf("error reading meshery design file: %w", err)
 	}
@@ -418,9 +468,13 @@ func prepareMesheryData(pkgPath string) (map[string]interface{}, error) {
 
 // prepareOPAData reads and formats OPA specific data available in the path
 // provided, returning the resulting data structure.
-func prepareOPAData(pkgPath string, ignorer ignore.IgnoreParser) (map[string]interface{}, error) {
+func prepareOPAData(
+	root *os.Root,
+	pkgPath string,
+	ignorer ignore.IgnoreParser,
+) (map[string]interface{}, error) {
 	// Read policies files
-	files, err := GetFilesWithSuffix(opaPoliciesSuffix, pkgPath, ignorer)
+	files, err := GetFilesWithSuffix(opaPoliciesSuffix, root, pkgPath, ignorer)
 	if err != nil {
 		return nil, fmt.Errorf("error getting opa policies files: %w", err)
 	}
@@ -436,12 +490,12 @@ func prepareOPAData(pkgPath string, ignorer ignore.IgnoreParser) (map[string]int
 
 // prepareRadiusData reads and formats Radius specific data available in the
 // path provided, returning the resulting data structure.
-func prepareRadiusData(pkgPath string) (map[string]interface{}, error) {
+func prepareRadiusData(root *os.Root, pkgPath string) (map[string]interface{}, error) {
 	// Read recipe files
 	files := make(map[string]string)
 	for _, fileName := range []string{radiusBicepRecipe, radiusTFRecipe, radiusTFRecipeVariables} {
 		filePath := path.Join(pkgPath, fileName)
-		content, err := util.ReadRegularFile(filePath)
+		content, err := util.ReadFile(root, filePath)
 		if err == nil {
 			files[fileName] = string(content)
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -466,26 +520,44 @@ func prepareRadiusData(pkgPath string) (map[string]interface{}, error) {
 }
 
 // GetFilesWithSuffix returns the files with a given suffix in the path
-// provided, ignoring the ones the ignorer matches.
-func GetFilesWithSuffix(suffix, rootPath string, ignorer ignore.IgnoreParser) (map[string]string, error) {
+// provided, which must be relative to the given root, ignoring the ones the
+// ignorer matches. The total size of the files returned is limited.
+func GetFilesWithSuffix(
+	suffix string,
+	root *os.Root,
+	dirPath string,
+	ignorer ignore.IgnoreParser,
+) (map[string]string, error) {
 	files := make(map[string]string)
-	err := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
+	var filesSize int
+	fsys, err := fs.Sub(root.FS(), dirPath)
+	if err != nil {
+		return nil, err
+	}
+	err = fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
+			// Directories whose name is not valid (e.g. not UTF-8 encoded)
+			// cannot be walked, so they are skipped
+			if errors.Is(err, fs.ErrInvalid) && name != "." {
+				return fs.SkipDir
+			}
 			return fmt.Errorf("error reading files: %w", err)
 		}
-		if info.IsDir() {
+		if d.IsDir() {
 			return nil
 		}
-		name := strings.TrimPrefix(path, rootPath+"/")
 		if ignorer != nil && ignorer.MatchesPath(name) {
 			return nil
 		}
-		if !strings.HasSuffix(info.Name(), suffix) {
+		if !strings.HasSuffix(d.Name(), suffix) {
 			return nil
 		}
-		content, err := util.ReadRegularFile(path)
+		content, err := util.ReadFile(root, path.Join(dirPath, name))
 		if err != nil {
-			return fmt.Errorf("error reading file: %w", err)
+			return fmt.Errorf("error reading file (%s): %w", name, err)
+		}
+		if filesSize += len(content); filesSize > maxFilesSize {
+			return ErrFilesSizeLimitExceeded
 		}
 		files[name] = string(content)
 		return nil

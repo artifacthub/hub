@@ -243,8 +243,8 @@ func (m *Manager) GetViewsJSON(ctx context.Context, pkgID string) ([]byte, error
 // Register registers the package provided in the database.
 func (m *Manager) Register(ctx context.Context, pkg *hub.Package) error {
 	// Validate input
-	if pkg.Name == "" {
-		return fmt.Errorf("%w: %s", hub.ErrInvalidInput, "name not provided")
+	if err := ValidateName(pkg.Name); err != nil {
+		return fmt.Errorf("%w: %w", hub.ErrInvalidInput, err)
 	}
 	if pkg.AlternativeName != "" &&
 		!strings.Contains(pkg.Name, pkg.AlternativeName) &&

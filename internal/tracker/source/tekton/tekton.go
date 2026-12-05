@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -134,7 +134,7 @@ func (s *TrackerSource) processDirBasedCatalog() (map[string]*hub.Package, error
 	packagesAvailable := make(map[string]*hub.Package)
 
 	// Read catalog path to get available packages
-	packages, err := os.ReadDir(s.i.BasePath)
+	packages, err := fs.ReadDir(s.i.Root.FS(), s.i.BasePath)
 	if err != nil {
 		return nil, fmt.Errorf("error reading catalog directory: %w", err)
 	}
@@ -154,7 +154,7 @@ func (s *TrackerSource) processDirBasedCatalog() (map[string]*hub.Package, error
 		// Read package versions
 		pkgName := p.Name()
 		pkgBasePath := path.Join(s.i.BasePath, pkgName)
-		versions, err := os.ReadDir(pkgBasePath)
+		versions, err := fs.ReadDir(s.i.Root.FS(), pkgBasePath)
 		if err != nil {
 			s.warn(fmt.Errorf("error reading package %s versions: %w", pkgName, err))
 			continue
@@ -171,7 +171,7 @@ func (s *TrackerSource) processDirBasedCatalog() (map[string]*hub.Package, error
 
 			// Get package manifest
 			pkgPath := path.Join(pkgBasePath, v.Name())
-			manifest, manifestRaw, err := GetManifest(s.i.Repository.Kind, pkgName, pkgPath)
+			manifest, manifestRaw, err := GetManifest(s.i.Repository.Kind, pkgName, s.i.Root, pkgPath)
 			if err != nil {
 				s.warn(fmt.Errorf("error getting package manifest (path: %s): %w", pkgPath, err))
 				continue
@@ -183,6 +183,7 @@ func (s *TrackerSource) processDirBasedCatalog() (map[string]*hub.Package, error
 				Tag:         "",
 				Manifest:    manifest,
 				ManifestRaw: manifestRaw,
+				Root:        s.i.Root,
 				BasePath:    s.i.BasePath,
 				PkgName:     pkgName,
 				PkgPath:     pkgPath,
@@ -209,7 +210,7 @@ func (s *TrackerSource) processDirBasedCatalog() (map[string]*hub.Package, error
 // the git based versioning.
 func (s *TrackerSource) processGitBasedCatalog() (map[string]*hub.Package, error) {
 	// Open git repository and fetch all tags available
-	_, wt, tags, err := OpenGitRepository(s.i.BasePath)
+	_, wt, tags, err := OpenGitRepository(s.i.Root.Name())
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +233,7 @@ func (s *TrackerSource) processGitBasedCatalog() (map[string]*hub.Package, error
 		}
 
 		// Process version packages
-		packages, err := os.ReadDir(s.i.BasePath)
+		packages, err := fs.ReadDir(s.i.Root.FS(), s.i.BasePath)
 		if err != nil {
 			s.warn(fmt.Errorf("error reading catalog directory: %w", err))
 			return nil
@@ -246,7 +247,7 @@ func (s *TrackerSource) processGitBasedCatalog() (map[string]*hub.Package, error
 			// Get package manifest
 			pkgName := p.Name()
 			pkgPath := path.Join(s.i.BasePath, pkgName)
-			manifest, manifestRaw, err := GetManifest(s.i.Repository.Kind, pkgName, pkgPath)
+			manifest, manifestRaw, err := GetManifest(s.i.Repository.Kind, pkgName, s.i.Root, pkgPath)
 			if err != nil {
 				s.warn(fmt.Errorf("error getting package manifest (path: %s): %w", pkgPath, err))
 				continue
@@ -258,6 +259,7 @@ func (s *TrackerSource) processGitBasedCatalog() (map[string]*hub.Package, error
 				Tag:         tag.Name().Short(),
 				Manifest:    manifest,
 				ManifestRaw: manifestRaw,
+				Root:        s.i.Root,
 				BasePath:    s.i.BasePath,
 				PkgName:     pkgName,
 				PkgPath:     pkgPath,
@@ -310,10 +312,16 @@ func OpenGitRepository(basePath string) (*git.Repository, *git.Worktree, storer.
 }
 
 // GetManifest reads, parses and validates the package manifest, which can be a
-// Tekton task, pipeline or stepaction manifest.
-func GetManifest(kind hub.RepositoryKind, pkgName, pkgPath string) (interface{}, []byte, error) {
+// Tekton task, pipeline or stepaction manifest. The package path provided must
+// be relative to the given root.
+func GetManifest(
+	kind hub.RepositoryKind,
+	pkgName string,
+	root *os.Root,
+	pkgPath string,
+) (interface{}, []byte, error) {
 	manifestPath := path.Join(pkgPath, pkgName+".yaml")
-	manifestData, err := os.ReadFile(manifestPath)
+	manifestData, err := util.ReadFile(root, manifestPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -357,8 +365,8 @@ func validateManifest(manifest interface{}) error {
 	}
 
 	// Validate manifest data
-	if name == "" {
-		errs = multierror.Append(errs, errors.New("name not provided"))
+	if err := pkg.ValidateName(name); err != nil {
+		errs = multierror.Append(errs, err)
 	}
 	if version == "" {
 		errs = multierror.Append(errs, errors.New("version not provided"))
@@ -373,12 +381,14 @@ func validateManifest(manifest interface{}) error {
 }
 
 // PreparePackageInput represents the information required to prepare a package
-// of Tekton task, pipeline and stepaction kinds.
+// of Tekton task, pipeline and stepaction kinds. The base and package paths
+// must be relative to the root.
 type PreparePackageInput struct {
 	R           *hub.Repository
 	Tag         string
 	Manifest    interface{}
 	ManifestRaw []byte
+	Root        *os.Root
 	BasePath    string
 	PkgName     string
 	PkgPath     string
@@ -520,13 +530,13 @@ func PreparePackage(i *PreparePackageInput) (*hub.Package, error) {
 	}
 
 	// Include readme file
-	readme, err := util.ReadRegularFile(filepath.Join(i.PkgPath, "README.md"))
+	readme, err := util.ReadFile(i.Root, path.Join(i.PkgPath, "README.md"))
 	if err == nil {
 		p.Readme = string(readme)
 	}
 
 	// Include examples files
-	examples, err := generic.GetFilesWithSuffix(".yaml", path.Join(i.PkgPath, examplesPath), nil)
+	examples, err := generic.GetFilesWithSuffix(".yaml", i.Root, path.Join(i.PkgPath, examplesPath), nil)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("error getting examples files: %w", err)
@@ -563,7 +573,9 @@ func prepareContentAndSourceLinks(i *PreparePackageInput) (string, string) {
 		refType = "branch"
 	}
 	escapedRef := repo.EscapeURLPath(ref)
-	pkgRelativePath := strings.TrimPrefix(i.PkgPath, i.BasePath)
+	// Both paths are relative to the root, so the package path is prefixed by
+	// the base one unless that is the root itself (".")
+	pkgRelativePath := strings.TrimPrefix(i.PkgPath, i.BasePath+"/")
 	manifestPath := repo.EscapeURLPath(strings.TrimPrefix(path.Join(gitURL.PackagesPath, pkgRelativePath, i.PkgName+".yaml"), "/"))
 	switch gitURL.Host {
 	case "bitbucket.org":

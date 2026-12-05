@@ -1,8 +1,11 @@
 package repo
 
 import (
+	"context"
+	"os"
 	"testing"
 
+	"github.com/artifacthub/hub/internal/hub"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -180,4 +183,22 @@ func TestParseGitURL(t *testing.T) {
 			assert.Equal(t, tc.expected, got)
 		})
 	}
+}
+
+func TestCloneRepositoryCleanup(t *testing.T) {
+	// The temporary directory the repository is cloned into must be removed
+	// when the clone operation fails (cancelled context, no network required)
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err := (&Cloner{}).CloneRepository(ctx, &hub.Repository{
+		Kind: hub.OPA,
+		URL:  "https://github.com/org1/repo1",
+	})
+	require.Error(t, err)
+	entries, err := os.ReadDir(tmpDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
 }

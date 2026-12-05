@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"path"
 
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/pkg"
@@ -51,16 +51,25 @@ func (t *Tracker) Run() error {
 	t.logger.Debug().Msg("tracking repository")
 	t.svc.Ec.Init(t.r.RepositoryID)
 
-	// Clone repository when applicable and get its metadata
+	// Clone repository when applicable and get its metadata. The files in the
+	// local copy are always accessed through its root, using paths relative
+	// to it, so that nothing outside of the repository can be read.
 	tmpDir, packagesPath, err := t.cloneRepository()
 	if err != nil {
 		return fmt.Errorf("error cloning repository: %w", err)
 	}
+	var root *os.Root
+	var basePath string
 	if tmpDir != "" {
 		defer os.RemoveAll(tmpDir)
+		root, err = os.OpenRoot(tmpDir)
+		if err != nil {
+			return fmt.Errorf("error opening repository root: %w", err)
+		}
+		defer root.Close()
+		basePath = path.Clean(packagesPath)
 	}
-	basePath := filepath.Join(tmpDir, packagesPath)
-	md, err := t.svc.Rm.GetMetadata(t.r, basePath)
+	md, err := t.svc.Rm.GetMetadata(t.r, root, basePath)
 	if err != nil && !errors.Is(err, repo.ErrMetadataNotFound) {
 		t.warn(fmt.Errorf("error getting repository metadata: %w", err))
 	}
@@ -77,6 +86,7 @@ func (t *Tracker) Run() error {
 		RepositoryDigest:   remoteDigest,
 		RepositoryMetadata: md,
 		PackagesRegistered: packagesRegistered,
+		Root:               root,
 		BasePath:           basePath,
 		Svc: &hub.TrackerSourceServices{
 			Ctx:    t.svc.Ctx,

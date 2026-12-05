@@ -1,6 +1,7 @@
 package falco
 
 import (
+	"os"
 	"testing"
 
 	"github.com/artifacthub/hub/internal/hub"
@@ -34,6 +35,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path1",
 			Svc:        sw.Svc,
 		}
@@ -45,6 +47,25 @@ func TestTrackerSource(t *testing.T) {
 		sw.AssertExpectations(t)
 	})
 
+	t.Run("error accessing packages path", func(t *testing.T) {
+		t.Parallel()
+
+		// Setup services and expectations
+		sw := source.NewTestsServicesWrapper()
+		i := &hub.TrackerSourceInput{
+			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
+			BasePath:   "testdata/not-exists",
+			Svc:        sw.Svc,
+		}
+
+		// Run test and check expectations
+		packages, err := NewTrackerSource(i).GetPackagesAvailable()
+		assert.Nil(t, packages)
+		assert.ErrorIs(t, err, os.ErrNotExist)
+		sw.AssertExpectations(t)
+	})
+
 	t.Run("invalid package metadata file", func(t *testing.T) {
 		t.Parallel()
 
@@ -52,6 +73,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path2",
 			Svc:        sw.Svc,
 		}
@@ -72,6 +94,7 @@ func TestTrackerSource(t *testing.T) {
 		sw := source.NewTestsServicesWrapper()
 		i := &hub.TrackerSourceInput{
 			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, "."),
 			BasePath:   "testdata/path3",
 			Svc:        sw.Svc,
 		}
@@ -95,6 +118,7 @@ func TestTrackerSource(t *testing.T) {
 				URL:    "https://github.com/org1/repo1/path/to/packages",
 				Branch: "main",
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path4",
 			Svc:      sw.Svc,
 		}
@@ -126,6 +150,7 @@ func TestTrackerSource(t *testing.T) {
 				URL:    "https://github.com/org1/repo1/path/to/packages",
 				Branch: "main",
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path4",
 			Svc:      sw.Svc,
 		}
@@ -160,6 +185,7 @@ func TestTrackerSource(t *testing.T) {
 			RepositoryMetadata: &hub.RepositoryMetadata{
 				Ignore: []*hub.RepositoryIgnoreEntry{{Name: "test", Version: `^0\.1\.0$`}},
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path4",
 			Svc:      sw.Svc,
 		}
@@ -184,6 +210,7 @@ func TestTrackerSource(t *testing.T) {
 			RepositoryMetadata: &hub.RepositoryMetadata{
 				Ignore: []*hub.RepositoryIgnoreEntry{{Name: "test", Version: `^0\.2\.0$`}},
 			},
+			Root:     tests.OpenRoot(t, "."),
 			BasePath: "testdata/path4",
 			Svc:      sw.Svc,
 		}
@@ -250,6 +277,7 @@ func TestTrackerSource(t *testing.T) {
 						URL:    tc.url,
 						Branch: tc.branch,
 					},
+					Root:     tests.OpenRoot(t, "."),
 					BasePath: "testdata/path4",
 					Svc:      sw.Svc,
 				}

@@ -3,8 +3,9 @@ package helmplugin
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
 	"regexp"
 
 	"github.com/Masterminds/semver/v3"
@@ -39,7 +40,11 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 	packagesAvailable := make(map[string]*hub.Package)
 
 	// Walk the path provided looking for available packages
-	err := filepath.Walk(s.i.BasePath, func(pkgPath string, info os.FileInfo, err error) error {
+	fsys, err := fs.Sub(s.i.Root.FS(), s.i.BasePath)
+	if err != nil {
+		return nil, err
+	}
+	err = fs.WalkDir(fsys, ".", func(relativePath string, d fs.DirEntry, err error) error {
 		// Return ASAP if context is cancelled
 		select {
 		case <-s.i.Svc.Ctx.Done():
@@ -49,13 +54,14 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 
 		// If an error is raised while visiting a path or the path is not a
 		// directory, we skip it
-		if err != nil || !info.IsDir() {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
 
 		// Get plugin metadata
-		pluginMetadataPath := filepath.Join(pkgPath, plugin.PluginFileName)
-		md, err := GetMetadata(pluginMetadataPath)
+		pkgPath := path.Join(s.i.BasePath, relativePath)
+		pluginMetadataPath := path.Join(pkgPath, plugin.PluginFileName)
+		md, err := GetMetadata(s.i.Root, pluginMetadataPath)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				s.warn(fmt.Errorf("error getting plugin metadata (path: %s): %w", pluginMetadataPath, err))
@@ -64,7 +70,7 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 		}
 
 		// Prepare and store package version
-		p, err := PreparePackage(s.i.Repository, md, pkgPath)
+		p, err := PreparePackage(s.i.Repository, md, s.i.Root, pkgPath)
 		if err != nil {
 			s.warn(fmt.Errorf("error preparing package %s version %s: %w", md.Name, md.Version, err))
 			return nil
@@ -93,11 +99,12 @@ func (s *TrackerSource) warn(err error) {
 	s.i.Svc.Ec.Append(s.i.Repository.RepositoryID, err.Error())
 }
 
-// GetMetadata reads, parses and validates the plugin metadata file. When the
-// metadata file is parsed successfully but it is not valid, the parsed metadata
-// is returned along with the validation error.
-func GetMetadata(pkgPath string) (*plugin.Metadata, error) {
-	data, err := os.ReadFile(pkgPath)
+// GetMetadata reads, parses and validates the plugin metadata file, located in
+// the given root (mdFile must be relative to it). When the metadata file is
+// parsed successfully but it is not valid, the parsed metadata is returned
+// along with the validation error.
+func GetMetadata(root *os.Root, mdFile string) (*plugin.Metadata, error) {
+	data, err := util.ReadFile(root, mdFile)
 	if err != nil {
 		return nil, fmt.Errorf("error reading plugin metadata file: %w", err)
 	}
@@ -115,8 +122,8 @@ func GetMetadata(pkgPath string) (*plugin.Metadata, error) {
 func validateMetadata(md *plugin.Metadata) error {
 	var errs *multierror.Error
 
-	if md.Name == "" {
-		errs = multierror.Append(errs, errors.New("name not provided"))
+	if err := pkg.ValidateName(md.Name); err != nil {
+		errs = multierror.Append(errs, err)
 	}
 	if md.Version == "" {
 		errs = multierror.Append(errs, errors.New("version not provided"))
@@ -131,8 +138,13 @@ func validateMetadata(md *plugin.Metadata) error {
 }
 
 // PreparePackage prepares a package version using the plugin metadata and the
-// files in the path provided.
-func PreparePackage(r *hub.Repository, md *plugin.Metadata, pkgPath string) (*hub.Package, error) {
+// files in the path provided, which must be relative to the given root.
+func PreparePackage(
+	r *hub.Repository,
+	md *plugin.Metadata,
+	root *os.Root,
+	pkgPath string,
+) (*hub.Package, error) {
 	// Parse version (previously validated)
 	sv, _ := semver.NewVersion(md.Version)
 	version := sv.String()
@@ -156,17 +168,17 @@ func PreparePackage(r *hub.Repository, md *plugin.Metadata, pkgPath string) (*hu
 	}
 
 	// Include readme file if available
-	readme, err := util.ReadRegularFile(filepath.Join(pkgPath, "README.md"))
+	readme, err := util.ReadFile(root, path.Join(pkgPath, "README.md"))
 	if err == nil {
 		p.Readme = string(readme)
 	}
 
 	// Process and include license if available
-	files, err := os.ReadDir(pkgPath)
+	files, err := fs.ReadDir(root.FS(), pkgPath)
 	if err == nil {
 		for _, file := range files {
 			if licenseRE.Match([]byte(file.Name())) {
-				licenseFile, err := util.ReadRegularFile(filepath.Join(pkgPath, file.Name()))
+				licenseFile, err := util.ReadFile(root, path.Join(pkgPath, file.Name()))
 				if err == nil {
 					p.License = license.Detect(licenseFile)
 					break

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/artifacthub/hub/internal/hub"
+	"github.com/artifacthub/hub/internal/util"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/hashicorp/go-multierror"
 	"gopkg.in/yaml.v2"
@@ -64,17 +65,11 @@ var (
 )
 
 // GetPackageMetadata reads, parses and validates the package metadata file
-// provided. When the metadata file is parsed successfully but it is not valid,
-// the parsed metadata is returned along with the validation error.
-func GetPackageMetadata(kind hub.RepositoryKind, mdFile string) (*hub.PackageMetadata, error) {
-	var data []byte
-	var err error
-	for _, extension := range []string{".yml", ".yaml"} {
-		data, err = os.ReadFile(mdFile + extension)
-		if err == nil {
-			break
-		}
-	}
+// provided, located in the given root (mdFile must be relative to it). When
+// the metadata file is parsed successfully but it is not valid, the parsed
+// metadata is returned along with the validation error.
+func GetPackageMetadata(kind hub.RepositoryKind, root *os.Root, mdFile string) (*hub.PackageMetadata, error) {
+	data, err := util.ReadFirstFile(root, mdFile+".yml", mdFile+".yaml")
 	if err != nil {
 		return nil, fmt.Errorf("error reading package metadata file: %w", err)
 	}
@@ -152,8 +147,8 @@ func ValidatePackageMetadata(kind hub.RepositoryKind, md *hub.PackageMetadata) e
 	}
 
 	// Name, display name and alternative name
-	if md.Name == "" {
-		errs = multierror.Append(errs, fmt.Errorf("%w: %s", ErrInvalidMetadata, "name not provided"))
+	if err := ValidateName(md.Name); err != nil {
+		errs = multierror.Append(errs, fmt.Errorf("%w: %w", ErrInvalidMetadata, err))
 	}
 	if md.DisplayName == "" {
 		errs = multierror.Append(errs, fmt.Errorf("%w: %s", ErrInvalidMetadata, "display name not provided"))
@@ -209,6 +204,19 @@ func ValidatePackageMetadata(kind hub.RepositoryKind, md *hub.PackageMetadata) e
 	}
 
 	return errs.ErrorOrNil()
+}
+
+// ValidateName checks if the package name provided is valid. Names cannot be
+// a dot, nor contain path separators or dot-dot sequences, as they may end up
+// being used to build file names or urls.
+func ValidateName(name string) error {
+	if name == "" {
+		return errors.New("name not provided")
+	}
+	if name == "." || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return errors.New(`invalid name (it cannot be "." or contain "/", "\" or "..")`)
+	}
+	return nil
 }
 
 // ValidateChange validates if the provided change is valid.

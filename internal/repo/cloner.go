@@ -92,6 +92,7 @@ func (c *Cloner) CloneRepository(ctx context.Context, r *hub.Repository) (string
 	}
 	_, err = git.PlainCloneContext(ctx, tmpDir, false, cloneOptions)
 	if err != nil {
+		_ = os.RemoveAll(tmpDir)
 		return "", "", err
 	}
 

@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"os"
 
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/stretchr/testify/mock"
@@ -104,8 +105,12 @@ func (m *ManagerMock) GetByName(
 }
 
 // GetMetadata implements the RepositoryManager interface.
-func (m *ManagerMock) GetMetadata(r *hub.Repository, basePath string) (*hub.RepositoryMetadata, error) {
-	args := m.Called(r, basePath)
+func (m *ManagerMock) GetMetadata(
+	r *hub.Repository,
+	root *os.Root,
+	basePath string,
+) (*hub.RepositoryMetadata, error) {
+	args := m.Called(r, root, basePath)
 	data, _ := args.Get(0).(*hub.RepositoryMetadata)
 	return data, args.Error(1)
 }

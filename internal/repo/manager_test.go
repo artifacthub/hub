@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -899,6 +900,7 @@ func TestGetMetadata(t *testing.T) {
 		},
 	}
 	expectedMetadataYaml, _ := yaml.Marshal(expectedMetadata)
+	root := tests.OpenRoot(t, "testdata")
 
 	t.Run("local file: metadata file not found", func(t *testing.T) {
 		t.Parallel()
@@ -907,7 +909,7 @@ func TestGetMetadata(t *testing.T) {
 		r := &hub.Repository{
 			Kind: hub.OPA,
 		}
-		_, err := m.GetMetadata(r, "testdata/not-exists")
+		_, err := m.GetMetadata(r, root, "not-exists")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "metadata not found")
 	})
@@ -919,7 +921,7 @@ func TestGetMetadata(t *testing.T) {
 		r := &hub.Repository{
 			Kind: hub.OPA,
 		}
-		_, err := m.GetMetadata(r, "testdata/invalid")
+		_, err := m.GetMetadata(r, root, "invalid")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "error unmarshaling repository metadata file")
 	})
@@ -931,9 +933,51 @@ func TestGetMetadata(t *testing.T) {
 		r := &hub.Repository{
 			Kind: hub.OPA,
 		}
-		_, err := m.GetMetadata(r, "testdata/invalid-repo-id")
+		_, err := m.GetMetadata(r, root, "invalid-repo-id")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid repository id")
+	})
+
+	t.Run("local file: metadata file not found (no root provided)", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager(cfg, nil, nil, nil)
+
+		r := &hub.Repository{
+			Kind: hub.OPA,
+		}
+		_, err := m.GetMetadata(r, nil, "valid-yml")
+		assert.ErrorIs(t, err, ErrMetadataNotFound)
+	})
+
+	t.Run("local file: metadata file is a link to a file outside the repository", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager(cfg, nil, nil, nil)
+
+		// Setup a repository whose metadata file is a link to a valid one
+		// located outside of it
+		tmpDir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(tmpDir, "outside"), 0o755))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(tmpDir, "outside", "artifacthub-repo.yml"),
+			expectedMetadataYaml,
+			0o600,
+		))
+		require.NoError(t, os.Mkdir(filepath.Join(tmpDir, "repo"), 0o755))
+		require.NoError(t, os.Symlink(
+			"../outside/artifacthub-repo.yml",
+			filepath.Join(tmpDir, "repo", "artifacthub-repo.yml"),
+		))
+
+		r := &hub.Repository{
+			Kind: hub.OPA,
+		}
+		md, err := m.GetMetadata(r, tests.OpenRoot(t, filepath.Join(tmpDir, "outside")), "")
+		assert.Equal(t, expectedMetadata, md)
+		assert.NoError(t, err)
+		md, err = m.GetMetadata(r, tests.OpenRoot(t, filepath.Join(tmpDir, "repo")), "")
+		assert.Nil(t, md)
+		assert.ErrorContains(t, err, "error reading repository metadata file")
+		assert.NotErrorIs(t, err, ErrMetadataNotFound)
 	})
 
 	t.Run("local file: success fetching .yml", func(t *testing.T) {
@@ -943,7 +987,7 @@ func TestGetMetadata(t *testing.T) {
 		r := &hub.Repository{
 			Kind: hub.OPA,
 		}
-		md, err := m.GetMetadata(r, "testdata/valid-yml")
+		md, err := m.GetMetadata(r, root, "valid-yml")
 		assert.Equal(t, expectedMetadata, md)
 		assert.NoError(t, err)
 	})
@@ -955,7 +999,7 @@ func TestGetMetadata(t *testing.T) {
 		r := &hub.Repository{
 			Kind: hub.OPA,
 		}
-		md, err := m.GetMetadata(r, "testdata/valid-yaml")
+		md, err := m.GetMetadata(r, root, "valid-yaml")
 		assert.Equal(t, expectedMetadata, md)
 		assert.NoError(t, err)
 	})
@@ -971,7 +1015,7 @@ func TestGetMetadata(t *testing.T) {
 			Kind: hub.Helm,
 			URL:  repoURL,
 		}
-		_, err := m.GetMetadata(r, "")
+		_, err := m.GetMetadata(r, nil, "")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "error downloading repository metadata file")
 		hc.AssertExpectations(t)
@@ -994,7 +1038,7 @@ func TestGetMetadata(t *testing.T) {
 			Kind: hub.Helm,
 			URL:  repoURL,
 		}
-		_, err := m.GetMetadata(r, "")
+		_, err := m.GetMetadata(r, nil, "")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "metadata not found")
 		hc.AssertExpectations(t)
@@ -1017,7 +1061,7 @@ func TestGetMetadata(t *testing.T) {
 			Kind: hub.Helm,
 			URL:  repoURL,
 		}
-		_, err := m.GetMetadata(r, "")
+		_, err := m.GetMetadata(r, nil, "")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "unexpected status code received")
 		hc.AssertExpectations(t)
@@ -1040,7 +1084,7 @@ func TestGetMetadata(t *testing.T) {
 			Kind: hub.Helm,
 			URL:  repoURL,
 		}
-		_, err := m.GetMetadata(r, "")
+		_, err := m.GetMetadata(r, nil, "")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "error reading repository metadata file")
 		hc.AssertExpectations(t)
@@ -1059,7 +1103,7 @@ func TestGetMetadata(t *testing.T) {
 			Kind: hub.Helm,
 			URL:  repoURL,
 		}
-		md, err := m.GetMetadata(r, "")
+		md, err := m.GetMetadata(r, nil, "")
 		assert.Equal(t, expectedMetadata, md)
 		assert.NoError(t, err)
 		hc.AssertExpectations(t)
@@ -1082,7 +1126,7 @@ func TestGetMetadata(t *testing.T) {
 			AuthUser: "user",
 			AuthPass: "pass",
 		}
-		md, err := m.GetMetadata(r, "")
+		md, err := m.GetMetadata(r, nil, "")
 		assert.Equal(t, expectedMetadata, md)
 		assert.NoError(t, err)
 		hc.AssertExpectations(t)
@@ -1105,7 +1149,7 @@ func TestGetMetadata(t *testing.T) {
 			Kind: hub.Helm,
 			URL:  repoURL,
 		}
-		md, err := m.GetMetadata(r, "")
+		md, err := m.GetMetadata(r, nil, "")
 		assert.Equal(t, expectedMetadata, md)
 		assert.NoError(t, err)
 		hc.AssertExpectations(t)
@@ -1122,7 +1166,7 @@ func TestGetMetadata(t *testing.T) {
 			Kind: hub.Helm,
 			URL:  ociRepoURL,
 		}
-		md, err := m.GetMetadata(r, "")
+		md, err := m.GetMetadata(r, nil, "")
 		assert.Equal(t, tests.ErrFake, err)
 		assert.Nil(t, md)
 		op.AssertExpectations(t)
@@ -1139,7 +1183,7 @@ func TestGetMetadata(t *testing.T) {
 			Kind: hub.Helm,
 			URL:  ociRepoURL,
 		}
-		md, err := m.GetMetadata(r, "")
+		md, err := m.GetMetadata(r, nil, "")
 		assert.Equal(t, ErrMetadataNotFound, err)
 		assert.Nil(t, md)
 		op.AssertExpectations(t)
@@ -1156,7 +1200,7 @@ func TestGetMetadata(t *testing.T) {
 			Kind: hub.Helm,
 			URL:  ociRepoURL,
 		}
-		md, err := m.GetMetadata(r, "")
+		md, err := m.GetMetadata(r, nil, "")
 		assert.Equal(t, expectedMetadata, md)
 		assert.NoError(t, err)
 		op.AssertExpectations(t)
@@ -1175,7 +1219,7 @@ func TestGetMetadata(t *testing.T) {
 			AuthUser: "user",
 			AuthPass: "pass",
 		}
-		md, err := m.GetMetadata(r, "")
+		md, err := m.GetMetadata(r, nil, "")
 		assert.Equal(t, expectedMetadata, md)
 		assert.NoError(t, err)
 		op.AssertExpectations(t)

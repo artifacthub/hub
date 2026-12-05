@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -294,6 +293,7 @@ func (m *Manager) ClaimOwnership(ctx context.Context, repoName, orgName string) 
 	}
 
 	// Get repository metadata
+	var root *os.Root
 	var basePath string
 	switch r.Kind {
 	case
@@ -328,9 +328,14 @@ func (m *Manager) ClaimOwnership(ctx context.Context, repoName, orgName string) 
 			return err
 		}
 		defer os.RemoveAll(tmpDir)
-		basePath = filepath.Join(tmpDir, packagesPath)
+		root, err = os.OpenRoot(tmpDir)
+		if err != nil {
+			return fmt.Errorf("error opening repository root: %w", err)
+		}
+		defer root.Close()
+		basePath = path.Clean(packagesPath)
 	}
-	md, err := m.GetMetadata(r, basePath)
+	md, err := m.GetMetadata(r, root, basePath)
 	if err != nil {
 		return fmt.Errorf("%w: error getting repository metadata: %w", hub.ErrInsufficientPrivilege, err)
 	}
@@ -421,15 +426,29 @@ func (m *Manager) GetByName(
 }
 
 // GetMetadata reads and parses the metadata file of the repository provided.
-// When needed, the repository must be previously cloned and the path pointing
-// to the location of the packages must be provided (basePath).
-func (m *Manager) GetMetadata(r *hub.Repository, basePath string) (*hub.RepositoryMetadata, error) {
+// When needed, the repository must be previously cloned, and both the root of
+// the local copy and the location of the packages relative to it (basePath)
+// must be provided.
+func (m *Manager) GetMetadata(
+	r *hub.Repository,
+	root *os.Root,
+	basePath string,
+) (*hub.RepositoryMetadata, error) {
 	var data []byte
 	var err error
 
 	// Get metadata
 	mdFile := m.locateMetadataFile(r, basePath)
-	if strings.HasPrefix(mdFile, hub.RepositoryOCIPrefix) {
+	switch {
+	case root != nil:
+		// Local file in the cloned repository
+		data, err = util.ReadFirstFile(root, mdFile+".yml", mdFile+".yaml")
+		if errors.Is(err, os.ErrNotExist) {
+			err = ErrMetadataNotFound
+		} else if err != nil {
+			err = fmt.Errorf("error reading repository metadata file: %w", err)
+		}
+	case strings.HasPrefix(mdFile, hub.RepositoryOCIPrefix):
 		// OCI image
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -438,10 +457,10 @@ func (m *Manager) GetMetadata(r *hub.Repository, basePath string) (*hub.Reposito
 		if errors.Is(err, oci.ErrArtifactNotFound) || errors.Is(err, oci.ErrLayerNotFound) {
 			err = ErrMetadataNotFound
 		}
-	} else {
-		// Remote HTTP url / local file path
+	default:
+		// Remote HTTP url
 		for _, extension := range []string{".yml", ".yaml"} {
-			data, err = m.readMetadataFile(mdFile+extension, r.AuthUser, r.AuthPass)
+			data, err = m.downloadMetadataFile(mdFile+extension, r.AuthUser, r.AuthPass)
 			if err == nil {
 				break
 			}
@@ -508,47 +527,40 @@ func (m *Manager) locateMetadataFile(r *hub.Repository, basePath string) string 
 		hub.TektonPipeline,
 		hub.TektonTask,
 		hub.TektonStepAction:
-		mdFile = filepath.Join(basePath, hub.RepositoryMetadataFile)
+		mdFile = path.Join(basePath, hub.RepositoryMetadataFile)
 	}
 	return mdFile
 }
 
-// readMetadataFile reads the repository metadata from the provided file.
-func (m *Manager) readMetadataFile(mdFile, username, password string) ([]byte, error) {
-	var data []byte
-	u, err := url.Parse(mdFile)
+// downloadMetadataFile downloads the repository metadata file from the url
+// provided.
+func (m *Manager) downloadMetadataFile(mdURL, username, password string) ([]byte, error) {
+	u, err := url.Parse(mdURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		if _, err := os.Stat(mdFile); os.IsNotExist(err) {
-			return nil, ErrMetadataNotFound
-		}
-		data, err = os.ReadFile(mdFile)
-		if err != nil {
-			return nil, fmt.Errorf("error reading repository metadata file: %w", err)
-		}
-	} else {
-		req, err := httpw.NewRequest("GET", mdFile, nil)
-		if err != nil {
-			return nil, err
-		}
-		if username != "" || password != "" {
-			req.SetBasicAuth(username, password)
-		}
-		resp, err := m.hc.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("error downloading repository metadata file: %w", err)
-		}
-		defer resp.Body.Close()
-		switch resp.StatusCode {
-		case http.StatusOK:
-		case http.StatusNotFound:
-			return nil, ErrMetadataNotFound
-		default:
-			return nil, fmt.Errorf("unexpected status code received: %d", resp.StatusCode)
-		}
-		data, err = io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("error reading repository metadata file: %w", err)
-		}
+		return nil, ErrMetadataNotFound
+	}
+	req, err := httpw.NewRequest("GET", mdURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if username != "" || password != "" {
+		req.SetBasicAuth(username, password)
+	}
+	resp, err := m.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("error downloading repository metadata file: %w", err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, ErrMetadataNotFound
+	default:
+		return nil, fmt.Errorf("unexpected status code received: %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("error reading repository metadata file: %w", err)
 	}
 	return data, nil
 }

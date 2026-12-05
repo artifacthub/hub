@@ -85,7 +85,7 @@ Package lint IGNORED. 1 error(s) occurred and were discarded.
 
 Package lint FAILED. 1 error(s) occurred:
 
-  * error preparing package pkg2 version 1.0.0 data: error reading kyverno policy file: lstat testdata/lint/test18/pkgs/pkg2/1.0.0/pkg2.yaml: no such file or directory
+  * error preparing package pkg2 version 1.0.0 data: error reading kyverno policy file (pkg2.yaml): no such file or directory
 
 ------------------------------------------------------------------------------------------------------------------------
 
