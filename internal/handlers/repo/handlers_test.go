@@ -15,8 +15,11 @@ import (
 
 	"github.com/artifacthub/hub/internal/handlers/helpers"
 	"github.com/artifacthub/hub/internal/hub"
+	"github.com/artifacthub/hub/internal/limits"
+	"github.com/artifacthub/hub/internal/oci"
 	"github.com/artifacthub/hub/internal/repo"
 	"github.com/artifacthub/hub/internal/tests"
+	"github.com/artifacthub/hub/internal/util"
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
@@ -277,25 +280,57 @@ func TestClaimOwnership(t *testing.T) {
 	})
 
 	t.Run("valid input", func(t *testing.T) {
+		gitTooLargeErr := fmt.Errorf("%w: object too large", repo.ErrGitRepositoryTooLarge)
+		contentTooLargeErr := fmt.Errorf("error getting repository metadata: %w", limits.ContentTooLargeError(1<<20))
+		fileTooLargeErr := fmt.Errorf("error getting repository metadata: %w", util.ErrFileTooLarge)
+		artifactTooComplexErr := fmt.Errorf("error getting repository metadata: %w", oci.ErrArtifactTooComplex)
 		testCases := []struct {
 			description        string
 			err                error
 			expectedStatusCode int
+			expectedMessage    string
 		}{
 			{
 				"repository ownership claim succeeded",
 				nil,
 				http.StatusNoContent,
+				"",
 			},
 			{
 				"error claiming repository ownership (insufficient privilege)",
 				hub.ErrInsufficientPrivilege,
 				http.StatusForbidden,
+				"",
+			},
+			{
+				"error claiming repository ownership (git repository too large)",
+				gitTooLargeErr,
+				http.StatusUnprocessableEntity,
+				gitTooLargeErr.Error(),
+			},
+			{
+				"error claiming repository ownership (metadata content too large)",
+				contentTooLargeErr,
+				http.StatusUnprocessableEntity,
+				contentTooLargeErr.Error(),
+			},
+			{
+				"error claiming repository ownership (metadata file too large)",
+				fileTooLargeErr,
+				http.StatusUnprocessableEntity,
+				fileTooLargeErr.Error(),
+			},
+			{
+				"error claiming repository ownership (metadata artifact too complex)",
+				artifactTooComplexErr,
+				http.StatusUnprocessableEntity,
+				artifactTooComplexErr.Error(),
 			},
 			{
 				"error claiming repository ownership (db error)",
 				tests.ErrFakeDB,
 				http.StatusInternalServerError,
+				"",
 			},
 		}
 		for _, tc := range testCases {
@@ -319,6 +354,11 @@ func TestClaimOwnership(t *testing.T) {
 				defer resp.Body.Close()
 
 				assert.Equal(t, tc.expectedStatusCode, resp.StatusCode)
+				if tc.err != nil {
+					var body map[string]string
+					assert.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+					assert.Equal(t, tc.expectedMessage, body["message"])
+				}
 				hw.rm.AssertExpectations(t)
 			})
 		}

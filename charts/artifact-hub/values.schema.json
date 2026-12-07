@@ -987,6 +987,13 @@
             "title": "Limits applied to the content obtained from repositories",
             "type": "object",
             "properties": {
+                "gitRepositorySize": {
+                    "title": "Maximum git repository size",
+                    "description": "Maximum size allowed for a git repository, in bytes. It applies to the data received when cloning it, to the sum of the sizes of the objects it contains and to the sum of the sizes of its files. Repositories that exceed it are not processed. While a repository is being cloned, it can take up to about three times this size in the temporary directory.",
+                    "type": "integer",
+                    "default": 8589934592,
+                    "minimum": 1
+                },
                 "helmChartArchiveSize": {
                     "title": "Maximum Helm chart archive size",
                     "description": "Maximum size allowed for a Helm chart archive, in bytes. Chart versions with a larger archive are not processed.",
@@ -1165,6 +1172,13 @@
                     "description": "Maximum size allowed for the images to scan, in bytes. It applies to the sum of the sizes of their compressed layers.",
                     "type": "integer",
                     "default": 4294967296,
+                    "minimum": 1
+                },
+                "maxReportSize": {
+                    "title": "Maximum report size",
+                    "description": "Maximum size allowed for the report generated for an image, in bytes. Images with a larger report are not scanned.",
+                    "type": "integer",
+                    "default": 52428800,
                     "minimum": 1
                 },
                 "tmpDir": {

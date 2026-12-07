@@ -1479,6 +1479,129 @@ func TestTrivyScannerDiskLimit(t *testing.T) {
 	})
 }
 
+func TestTrivyScannerReportSizeLimit(t *testing.T) {
+	t.Run("limit taken from the configuration", func(t *testing.T) {
+		cfg := viper.New()
+		assert.Equal(t, int64(defaultMaxReportSize), newTrivyScanner(context.Background(), cfg).maxReportSize)
+		cfg.Set(maxReportSizeKey, 1024)
+		assert.Equal(t, int64(1024), newTrivyScanner(context.Background(), cfg).maxReportSize)
+	})
+
+	t.Run("trivy is stopped when the report exceeds the limit", func(t *testing.T) {
+		logs := captureLogs(t)
+		ft := setupTrivy(t)
+		fr := newFakeRegistry(t)
+		image := fr.push(t, "repo:1.0.0", newImage(t, 1))
+
+		// Trivy keeps running after writing more than allowed, so the scan
+		// only ends in time if it is stopped
+		ft.write(t, "before", `head -c 4096 /dev/zero; exec sleep 10`+"\n")
+		s := newScanner(t, false)
+		s.maxReportSize = 1024
+		s.stopDelay = 5 * time.Second
+
+		startedAt := time.Now()
+		_, err := s.ScanImage(image)
+
+		require.ErrorIs(t, err, oci.ErrImageTooLarge)
+		assert.Less(t, time.Since(startedAt), 5*time.Second)
+		assert.Equal(t, 1, ft.runs(t))
+		assert.Contains(t, logs.String(), "scan exceeded its report size limit")
+	})
+
+	t.Run("the check of the trivy server does not depend on the limit", func(t *testing.T) {
+		ft := setupTrivy(t)
+		s := newScanner(t, false)
+		s.maxReportSize = 1
+
+		require.NoError(t, s.Prepare())
+		assert.Equal(t, 1, ft.runs(t))
+	})
+
+	t.Run("reports as large as the limit are accepted", func(t *testing.T) {
+		ft := setupTrivy(t)
+		fr := newFakeRegistry(t)
+		image := fr.push(t, "repo:1.0.0", newImage(t, 1))
+		s := newScanner(t, false)
+		s.maxReportSize = int64(len(testReport))
+
+		data, err := s.ScanImage(image)
+
+		require.NoError(t, err)
+		assert.NotEmpty(t, parseReport(t, data).Results)
+		assert.Equal(t, 1, ft.runs(t))
+	})
+}
+
+func TestReportBuffer(t *testing.T) {
+	t.Parallel()
+
+	t.Run("report within the limit", func(t *testing.T) {
+		t.Parallel()
+
+		b := &reportBuffer{limit: 5, onExceeded: func() { t.Error("limit not exceeded") }}
+		for _, chunk := range []string{"abc", "de"} {
+			n, err := b.Write([]byte(chunk))
+			require.NoError(t, err)
+			assert.Equal(t, len(chunk), n)
+		}
+
+		assert.Equal(t, "abcde", string(b.Bytes()))
+		assert.False(t, b.exceeded)
+	})
+
+	t.Run("report over the limit", func(t *testing.T) {
+		t.Parallel()
+
+		var calls int
+		b := &reportBuffer{limit: 5, onExceeded: func() { calls++ }}
+
+		// What is written is discarded once the limit is exceeded, but it is
+		// reported as written so that the process writing it is not blocked
+		for _, chunk := range []string{"abc", "defg", "hij"} {
+			n, err := b.Write([]byte(chunk))
+			require.NoError(t, err)
+			assert.Equal(t, len(chunk), n)
+		}
+
+		assert.Empty(t, b.Bytes())
+		assert.True(t, b.exceeded)
+		assert.Equal(t, 1, calls)
+	})
+}
+
+func TestTailBuffer(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		chunks   []string
+		expected string
+	}{
+		{"nothing written", nil, ""},
+		{"less than the limit", []string{"ab", "c"}, "abc"},
+		{"as much as the limit", []string{"ab", "cde"}, "abcde"},
+		{"more than the limit in small chunks", []string{"ab", "cd", "ef", "gh", "ij", "kl", "mn"}, "jklmn"},
+		{"chunk larger than the limit", []string{"ab", "cdefghij"}, "fghij"},
+		{"chunk as large as the limit", []string{"ab", "cdefg"}, "cdefg"},
+		{"small chunk after a large one", []string{"abcdefgh", "ij"}, "fghij"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := &tailBuffer{limit: 5}
+			for _, chunk := range tc.chunks {
+				n, err := b.Write([]byte(chunk))
+				require.NoError(t, err)
+				assert.Equal(t, len(chunk), n)
+				assert.LessOrEqual(t, len(b.buf), 2*b.limit)
+			}
+			assert.Equal(t, tc.expected, b.String())
+		})
+	}
+}
+
 func TestDiskUsage(t *testing.T) {
 	t.Parallel()
 

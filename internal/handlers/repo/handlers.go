@@ -11,6 +11,7 @@ import (
 
 	"github.com/artifacthub/hub/internal/handlers/helpers"
 	"github.com/artifacthub/hub/internal/hub"
+	"github.com/artifacthub/hub/internal/repo"
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -106,6 +107,10 @@ func (h *Handlers) ClaimOwnership(w http.ResponseWriter, r *http.Request) {
 	orgName := r.FormValue("org")
 	if err := h.repoManager.ClaimOwnership(r.Context(), repoName, orgName); err != nil {
 		h.logger.Error().Err(err).Str("method", "ClaimOwnership").Send()
+		if repo.IsLimitError(err) {
+			helpers.RenderErrorWithCodeJSON(w, err, http.StatusUnprocessableEntity)
+			return
+		}
 		helpers.RenderErrorJSON(w, err)
 		return
 	}

@@ -2,6 +2,7 @@ package util
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -14,7 +15,7 @@ const (
 
 var (
 	// ErrFileTooLarge indicates that the file is larger than MaxFileSize.
-	ErrFileTooLarge = errors.New("file too large")
+	ErrFileTooLarge = fmt.Errorf("file too large (limit: %d bytes)", MaxFileSize)
 
 	// ErrNotRegularFile indicates that the file is not a regular file.
 	ErrNotRegularFile = errors.New("not a regular file")

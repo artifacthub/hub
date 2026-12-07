@@ -6,7 +6,9 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -64,6 +66,116 @@ func TestReadAll(t *testing.T) {
 		data, err := ReadAll(io.MultiReader(bytes.NewReader([]byte("data")), errReader{errRead}), 10)
 		require.ErrorIs(t, err, errRead)
 		assert.Nil(t, data)
+	})
+}
+
+func TestNewReader(t *testing.T) {
+	t.Parallel()
+
+	t.Run("content within the limit", func(t *testing.T) {
+		t.Parallel()
+
+		for _, content := range []string{"", "data", "0123456789"} {
+			// Read in small chunks, to go through several reads
+			data, err := io.ReadAll(iotest.OneByteReader(NewReader(strings.NewReader(content), 10)))
+			require.NoError(t, err)
+			assert.Equal(t, content, string(data))
+		}
+	})
+
+	t.Run("content larger than the limit", func(t *testing.T) {
+		t.Parallel()
+
+		testCases := []struct {
+			name       string
+			bufferSize int
+		}{
+			{"read at once", 100},
+			{"read in chunks", 3},
+			{"read byte by byte", 1},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				src := strings.NewReader("0123456789abcdef")
+				r := NewReader(src, 10)
+				var data []byte
+				var err error
+				for err == nil {
+					buf := make([]byte, tc.bufferSize)
+					var n int
+					n, err = r.Read(buf)
+					data = append(data, buf[:n]...)
+				}
+
+				// Only the content within the limit is returned, and no more
+				// than one byte over it is read from the source
+				require.ErrorIs(t, err, ErrContentTooLarge)
+				assert.Equal(t, "0123456789", string(data))
+				assert.Equal(t, 5, src.Len())
+
+				// Reading again keeps failing
+				n, err := r.Read(make([]byte, 10))
+				require.ErrorIs(t, err, ErrContentTooLarge)
+				assert.Zero(t, n)
+			})
+		}
+	})
+
+	t.Run("largest limit", func(t *testing.T) {
+		t.Parallel()
+
+		data, err := io.ReadAll(NewReader(strings.NewReader("data"), math.MaxInt64))
+		require.NoError(t, err)
+		assert.Equal(t, "data", string(data))
+	})
+
+	t.Run("negative limit", func(t *testing.T) {
+		t.Parallel()
+
+		// The same as no content being allowed
+		data, err := io.ReadAll(NewReader(strings.NewReader(""), -1))
+		require.NoError(t, err)
+		assert.Empty(t, data)
+		_, err = io.ReadAll(NewReader(strings.NewReader("data"), -1))
+		require.ErrorIs(t, err, ErrContentTooLarge)
+		assert.Contains(t, err.Error(), "limit: 0 bytes")
+	})
+}
+
+func TestNewReadCloser(t *testing.T) {
+	t.Parallel()
+
+	t.Run("content within the limit", func(t *testing.T) {
+		t.Parallel()
+
+		src := &closeTracker{Reader: strings.NewReader("0123456789")}
+		rc := NewReadCloser(src, 10)
+
+		data, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		assert.Equal(t, "0123456789", string(data))
+		assert.Zero(t, src.closed)
+		require.NoError(t, rc.Close())
+		assert.Equal(t, 1, src.closed)
+	})
+
+	t.Run("content larger than the limit", func(t *testing.T) {
+		t.Parallel()
+
+		src := &closeTracker{Reader: strings.NewReader("0123456789abcdef")}
+		rc := NewReadCloser(src, 10)
+
+		// The source is closed as soon as the limit is exceeded, and it is
+		// not closed again when the reader is closed
+		data, err := io.ReadAll(rc)
+		require.ErrorIs(t, err, ErrContentTooLarge)
+		assert.Equal(t, "0123456789", string(data))
+		assert.Equal(t, 1, src.closed)
+		require.NoError(t, rc.Close())
+		require.NoError(t, rc.Close())
+		assert.Equal(t, 1, src.closed)
 	})
 }
 
@@ -204,4 +316,17 @@ func TestOrDefault(t *testing.T) {
 	assert.Equal(t, int64(5), OrDefault(5, 100))
 	assert.Equal(t, int64(100), OrDefault(0, 100))
 	assert.Equal(t, int64(100), OrDefault(-1, 100))
+}
+
+// closeTracker is a io.ReadCloser that keeps track of how many times it has
+// been closed.
+type closeTracker struct {
+	io.Reader
+	closed int
+}
+
+// Close implements the io.Closer interface.
+func (c *closeTracker) Close() error {
+	c.closed++
+	return nil
 }

@@ -519,6 +519,9 @@ func LoadChartArchive(ctx context.Context, u *url.URL, o *LoadChartArchiveOption
 	}
 
 	// Load chart from the archive downloaded
+	if err := checkChartSize(data, maxChartSize); err != nil {
+		return nil, err
+	}
 	chrt, err := loader.LoadArchive(bytes.NewReader(data))
 	if err != nil {
 		return nil, err

@@ -56,7 +56,11 @@ func (t *Tracker) Run() error {
 	// to it, so that nothing outside of the repository can be read.
 	tmpDir, packagesPath, err := t.cloneRepository()
 	if err != nil {
-		return fmt.Errorf("error cloning repository: %w", err)
+		cloneErr := fmt.Errorf("error cloning repository: %w", err)
+		if errors.Is(err, repo.ErrGitRepositoryTooLarge) {
+			t.saveRejection(remoteDigest, cloneErr)
+		}
+		return cloneErr
 	}
 	var root *os.Root
 	var basePath string
@@ -183,13 +187,37 @@ func (t *Tracker) Run() error {
 	}
 
 	// Update repository digest if needed
+	t.updateDigest(remoteDigest)
+
+	return nil
+}
+
+// saveRejection persists the rejection error and updates the repository digest
+// so an over-limit git repository is not downloaded again until a new commit is
+// pushed (Tekton repos using git-based versioning have an empty digest and are
+// not skipped). The tracking error is saved before the digest so an early exit
+// or failed write cannot leave the digest saved without the error; the later
+// flush by the errors collector writes the exact same error string, which is
+// idempotent in set_last_tracking_results.
+func (t *Tracker) saveRejection(remoteDigest string, cloneErr error) {
+	if remoteDigest == "" || remoteDigest == t.r.Digest {
+		return
+	}
+	if err := t.svc.Rm.SetLastTrackingResults(t.svc.Ctx, t.r.RepositoryID, cloneErr.Error()); err != nil {
+		t.logger.Warn().Err(fmt.Errorf("error setting last tracking results: %w", err)).Send()
+		return
+	}
+	t.updateDigest(remoteDigest)
+}
+
+// updateDigest updates the repository digest in the database when a new
+// non-empty digest was obtained.
+func (t *Tracker) updateDigest(remoteDigest string) {
 	if remoteDigest != "" && remoteDigest != t.r.Digest {
 		if err := t.svc.Rm.UpdateDigest(t.svc.Ctx, t.r.RepositoryID, remoteDigest); err != nil {
 			t.logger.Warn().Err(fmt.Errorf("error updating repository digest: %w", err)).Send()
 		}
 	}
-
-	return nil
 }
 
 // cloneRepository creates a local copy of the repository provided to the

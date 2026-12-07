@@ -22,6 +22,7 @@ import (
 
 	trivyname "github.com/aquasecurity/trivy/pkg/fanal/image/name"
 	trivy "github.com/aquasecurity/trivy/pkg/types"
+	"github.com/artifacthub/hub/internal/limits"
 	"github.com/artifacthub/hub/internal/oci"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -41,8 +42,25 @@ const (
 	// directory of the Trivy process so that temporary paths never reach reports.
 	imageLayout = "image"
 
+	// defaultMaxReportSize is the maximum size allowed for the report Trivy
+	// generates for an image when no other value has been configured.
+	defaultMaxReportSize = 50 << 20
+
+	// maxReportSizeKey is the configuration key of the maximum size allowed for
+	// the report Trivy generates for an image.
+	maxReportSizeKey = "scanner.maxReportSize"
+
 	// maxStoredReportsSize is the maximum size of the reports kept during a run.
 	maxStoredReportsSize = 1 << 30
+
+	// serverCheckMaxReportSize is the maximum size allowed for the report of
+	// the image used to check the Trivy server, which does not depend on the
+	// limit configured for the images scanned.
+	serverCheckMaxReportSize = 1 << 20
+
+	// maxTrivyStderrSize is the maximum size kept of what Trivy writes to its
+	// standard error, which is only used to find out why it failed.
+	maxTrivyStderrSize = 1 << 20
 
 	// scanDiskMargin is the disk space a scan can use in addition to the maximum
 	// image size, for the temporary files created by Trivy. The default size limit
@@ -137,6 +155,7 @@ type TrivyScanner struct {
 	maxImageSize       int64
 	maxDiskUsage       int64
 	maxEntries         int64
+	maxReportSize      int64
 	diskCheckInterval  time.Duration
 	pullTimeout        time.Duration
 	scanTimeout        time.Duration
@@ -187,6 +206,7 @@ func newTrivyScanner(ctx context.Context, cfg *viper.Viper) *TrivyScanner {
 		maxImageSize:       maxImageSize,
 		maxDiskUsage:       maxImageSize + scanDiskMargin,
 		maxEntries:         maxScanEntries,
+		maxReportSize:      limits.Get(cfg, maxReportSizeKey, defaultMaxReportSize),
 		diskCheckInterval:  diskCheckInterval,
 		pullTimeout:        pullTimeout,
 		scanTimeout:        scanTimeout,
@@ -225,8 +245,8 @@ func (s *TrivyScanner) Prepare() error {
 	defer cancel()
 
 	cmd := s.trivyCommand(ctx, os.TempDir(), "--quiet", "image", "--download-java-db-only", "--skip-version-check", "--disable-telemetry")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &tailBuffer{limit: maxTrivyStderrSize}
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if s.ctx.Err() != nil {
 			return ErrScanCanceled
@@ -310,12 +330,12 @@ func (s *TrivyScanner) checkTrivyServer(retry bool) error {
 	}
 
 	startedAt := time.Now()
-	report, stderr, err := s.runTrivyWithTimeout(tmpDir, s.serverCheckTimeout)
+	report, stderr, err := s.runTrivyWithTimeout(tmpDir, s.serverCheckTimeout, serverCheckMaxReportSize)
 	if err != nil && retry && time.Since(startedAt) < s.serverCheckTimeout && s.ctx.Err() == nil {
 		log.Warn().Err(err).Str("stderr", stderr).Msg("trivy server check failed: trying again")
 		select {
 		case <-time.After(s.retryDelay):
-			report, stderr, err = s.runTrivyWithTimeout(tmpDir, s.serverCheckTimeout)
+			report, stderr, err = s.runTrivyWithTimeout(tmpDir, s.serverCheckTimeout, serverCheckMaxReportSize)
 		case <-s.ctx.Done():
 		}
 	}
@@ -533,12 +553,17 @@ func (s *TrivyScanner) registryIsRateLimited(ref name.Reference) bool {
 // runTrivy runs Trivy on the layout available in the directory provided. The Java
 // DB is not updated, as it is done by Prepare.
 func (s *TrivyScanner) runTrivy(dir string) ([]byte, string, error) {
-	return s.runTrivyWithTimeout(dir, s.scanTimeout)
+	return s.runTrivyWithTimeout(dir, s.scanTimeout, s.maxReportSize)
 }
 
 // runTrivyWithTimeout runs Trivy on the layout available in the directory
-// provided using the timeout provided.
-func (s *TrivyScanner) runTrivyWithTimeout(dir string, timeout time.Duration) ([]byte, string, error) {
+// provided using the timeout provided. The image is considered too large when
+// its report exceeds the maximum size given.
+func (s *TrivyScanner) runTrivyWithTimeout(
+	dir string,
+	timeout time.Duration,
+	maxReportSize int64,
+) ([]byte, string, error) {
 	// Trivy cannot clean up when it crashes, and whatever it leaves behind must not
 	// count against the disk limit of this run
 	tmpDir := filepath.Join(dir, trivyTmpDir)
@@ -552,21 +577,90 @@ func (s *TrivyScanner) runTrivyWithTimeout(dir string, timeout time.Duration) ([
 	ctx, cancel := context.WithTimeout(s.ctx, timeout+s.stopDelay)
 	defer cancel()
 
+	// The report is kept in memory, so Trivy is stopped as soon as it writes
+	// more than allowed. It depends on the content of the image, like the
+	// disk used, so both are handled the same way
 	trivyURL := s.cfg.GetString("scanner.trivyURL")
 	cmd := s.trivyCommand(ctx, tmpDir, "--quiet", "image", "--list-all-pkgs", "--security-checks", "vuln", "--server", trivyURL, "--timeout", timeout.String(), "--skip-version-check", "--disable-telemetry", "--skip-java-db-update", "-f", "json", "--input", imageLayout)
-	var stdout, stderr bytes.Buffer
+	stdout := &reportBuffer{limit: maxReportSize, onExceeded: cancel}
+	stderr := &tailBuffer{limit: maxTrivyStderrSize}
 	cmd.Dir = dir
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		return nil, "", err
 	}
 	stopDiskLimit := s.limitDiskUsage(dir, cmd.Process)
 	err := cmd.Wait()
-	if stopDiskLimit() {
+	diskLimitExceeded := stopDiskLimit()
+	if stdout.exceeded {
+		log.Warn().Int64("limit", maxReportSize).Msg("scan exceeded its report size limit: trivy stopped")
+	}
+	if diskLimitExceeded || stdout.exceeded {
 		return nil, "", oci.ErrImageTooLarge
 	}
 	return stdout.Bytes(), stderr.String(), err
+}
+
+// reportBuffer keeps the report Trivy writes to its standard output, as long as
+// it is not larger than a limit. Once the limit is exceeded the report is
+// discarded, as it will not be used, and onExceeded is called. Its content and
+// whether the limit was exceeded can be read once Trivy has finished.
+//
+// The buffer is not embedded on purpose: it implements io.ReaderFrom, which
+// would be used to copy the output of the process bypassing the limit.
+type reportBuffer struct {
+	buf        bytes.Buffer
+	limit      int64
+	exceeded   bool
+	onExceeded func()
+}
+
+// Write implements the io.Writer interface. Everything is reported as written,
+// so that the process writing it is not blocked.
+func (b *reportBuffer) Write(p []byte) (int, error) {
+	switch {
+	case b.exceeded:
+	case int64(len(p)) > b.limit-int64(b.buf.Len()):
+		b.exceeded = true
+		b.buf = bytes.Buffer{}
+		b.onExceeded()
+	default:
+		b.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+// Bytes returns the report, which is empty when the limit was exceeded.
+func (b *reportBuffer) Bytes() []byte {
+	return b.buf.Bytes()
+}
+
+// tailBuffer keeps the last bytes written to it, up to a limit. It is used to
+// keep what Trivy writes to its standard error: the reason of a failure is at
+// the end.
+type tailBuffer struct {
+	buf   []byte
+	limit int
+}
+
+// Write implements the io.Writer interface.
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	// Up to twice the limit is kept, to avoid moving the content on each write
+	if len(p) >= b.limit {
+		b.buf = append(b.buf[:0], p[len(p)-b.limit:]...)
+	} else {
+		if len(b.buf)+len(p) > 2*b.limit {
+			b.buf = append(b.buf[:0], b.buf[len(b.buf)-b.limit:]...)
+		}
+		b.buf = append(b.buf, p...)
+	}
+	return len(p), nil
+}
+
+// String returns the content kept as a string.
+func (b *tailBuffer) String() string {
+	return string(b.buf[max(len(b.buf)-b.limit, 0):])
 }
 
 // scanDigest returns the report of the image in the descriptor provided, which

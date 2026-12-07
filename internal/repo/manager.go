@@ -56,6 +56,10 @@ const (
 	artifacthubTag        = "artifacthub.io"
 	maxContainerImageTags = 10
 
+	// claimOwnershipCloneTimeout is the maximum time allowed to clone a
+	// repository when its ownership is claimed.
+	claimOwnershipCloneTimeout = 5 * time.Minute
+
 	// maxMetadataFileSize is the maximum size allowed for the repository
 	// metadata file when it is read from a remote location.
 	maxMetadataFileSize = 1 << 20
@@ -158,7 +162,7 @@ func NewManager(
 
 	// Setup repository cloner
 	if m.rc == nil {
-		m.rc = &Cloner{}
+		m.rc = NewCloner(cfg)
 	}
 
 	return m
@@ -327,7 +331,12 @@ func (m *Manager) ClaimOwnership(ctx context.Context, repoName, orgName string) 
 		hub.TektonPipeline,
 		hub.TektonTask,
 		hub.TektonStepAction:
-		tmpDir, packagesPath, err := m.rc.CloneRepository(ctx, r)
+		// The request can be kept open for as long as the client wants, so
+		// cloning the repository needs its own deadline. It applies to the
+		// requests made and to the checks done on what is received
+		cloneCtx, cancel := context.WithTimeout(ctx, claimOwnershipCloneTimeout)
+		defer cancel()
+		tmpDir, packagesPath, err := m.rc.CloneRepository(cloneCtx, r)
 		if err != nil {
 			return err
 		}
@@ -341,7 +350,13 @@ func (m *Manager) ClaimOwnership(ctx context.Context, repoName, orgName string) 
 	}
 	md, err := m.GetMetadata(r, root, basePath)
 	if err != nil {
-		return fmt.Errorf("%w: error getting repository metadata: %w", hub.ErrInsufficientPrivilege, err)
+		// Limit errors are returned directly (not as insufficient privilege) so
+		// callers can report the actionable limit failure to the publisher.
+		err = fmt.Errorf("error getting repository metadata: %w", err)
+		if IsLimitError(err) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", hub.ErrInsufficientPrivilege, err)
 	}
 
 	// Get requesting user email
@@ -949,6 +964,15 @@ func validateSearchInput(input *hub.SearchRepositoryInput) error {
 		}
 	}
 	return nil
+}
+
+// IsLimitError reports whether err indicates that a repository or its metadata
+// exceeded one of the enforced size or complexity limits.
+func IsLimitError(err error) bool {
+	return errors.Is(err, ErrGitRepositoryTooLarge) ||
+		errors.Is(err, limits.ErrContentTooLarge) ||
+		errors.Is(err, util.ErrFileTooLarge) ||
+		errors.Is(err, oci.ErrArtifactTooComplex)
 }
 
 // IsOLMOCI is a helper that checks if the repository provided is an OLM one

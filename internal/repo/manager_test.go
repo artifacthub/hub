@@ -489,6 +489,13 @@ func TestClaimOwnership(t *testing.T) {
 	mdYmlReq, _ := httpw.NewRequest("GET", "http://repo.url/artifacthub-repo.yml", nil)
 	mdYamlReq, _ := httpw.NewRequest("GET", "http://repo.url/artifacthub-repo.yaml", nil)
 
+	// Repositories are cloned using a context derived from the one provided
+	// that has a deadline
+	ctxWithDeadline := mock.MatchedBy(func(cloneCtx context.Context) bool {
+		_, hasDeadline := cloneCtx.Deadline()
+		return hasDeadline && cloneCtx.Value(hub.UserIDKey) == userID
+	})
+
 	t.Run("user id not found in ctx", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager(cfg, nil, nil, nil)
@@ -545,9 +552,85 @@ func TestClaimOwnership(t *testing.T) {
 		m := NewManager(cfg, db, nil, hc)
 
 		err := m.ClaimOwnership(ctx, "repo1", org)
-		assert.Error(t, err)
+		assert.ErrorIs(t, err, hub.ErrInsufficientPrivilege)
 		db.AssertExpectations(t)
 		hc.AssertExpectations(t)
+	})
+
+	t.Run("ownership claim failed: remote metadata file too large", func(t *testing.T) {
+		t.Parallel()
+		db := &tests.DBMock{}
+		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", true).Return(helmRepoJSON, nil)
+		hc := &tests.HTTPClientMock{}
+		hc.On("Do", mdYmlReq).Return(&http.Response{
+			Body:          io.NopCloser(bytes.NewReader(make([]byte, maxMetadataFileSize+1))),
+			ContentLength: maxMetadataFileSize + 1,
+			StatusCode:    http.StatusOK,
+		}, nil)
+		m := NewManager(cfg, db, nil, hc)
+
+		err := m.ClaimOwnership(ctx, "repo1", org)
+		require.ErrorIs(t, err, limits.ErrContentTooLarge)
+		assert.NotErrorIs(t, err, hub.ErrInsufficientPrivilege)
+		db.AssertExpectations(t)
+		hc.AssertExpectations(t)
+	})
+
+	t.Run("ownership claim failed (opa): local metadata file too large", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "artifacthub-repo.yml"), make([]byte, util.MaxFileSize+1), 0600))
+		db := &tests.DBMock{}
+		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", true).Return(opaRepoJSON, nil)
+		rc := &ClonerMock{}
+		var r *hub.Repository
+		_ = json.Unmarshal(opaRepoJSON, &r)
+		rc.On("CloneRepository", ctxWithDeadline, r).Return(tmpDir, "", nil)
+		m := NewManager(cfg, db, nil, nil, withRepositoryCloner(rc))
+
+		err := m.ClaimOwnership(ctx, "repo1", org)
+		require.ErrorIs(t, err, util.ErrFileTooLarge)
+		assert.NotErrorIs(t, err, hub.ErrInsufficientPrivilege)
+		assert.True(t, IsLimitError(err))
+		db.AssertExpectations(t)
+		rc.AssertExpectations(t)
+	})
+
+	t.Run("ownership claim failed (oci): metadata artifact too complex", func(t *testing.T) {
+		t.Parallel()
+		ociHelmRepoJSON := []byte(`{"kind": 0, "url": "oci://registry.io/org1/chart"}`)
+		db := &tests.DBMock{}
+		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", true).Return(ociHelmRepoJSON, nil)
+		op := &oci.PullerMock{}
+		op.On("PullLayer", mock.Anything, "registry.io/org1/chart:artifacthub.io", MetadataLayerMediaType, "", "", int64(maxMetadataFileSize)).
+			Return(ocispec.Descriptor{}, nil, fmt.Errorf("%w: too many manifests", oci.ErrArtifactTooComplex))
+		m := NewManager(cfg, db, nil, nil, WithOCIPuller(op))
+
+		err := m.ClaimOwnership(ctx, "repo1", org)
+		require.ErrorIs(t, err, oci.ErrArtifactTooComplex)
+		assert.NotErrorIs(t, err, hub.ErrInsufficientPrivilege)
+		assert.True(t, IsLimitError(err))
+		db.AssertExpectations(t)
+		op.AssertExpectations(t)
+	})
+
+	t.Run("ownership claim failed (opa): git repository too large", func(t *testing.T) {
+		t.Parallel()
+		db := &tests.DBMock{}
+		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", true).Return(opaRepoJSON, nil)
+		rc := &ClonerMock{}
+		var r *hub.Repository
+		_ = json.Unmarshal(opaRepoJSON, &r)
+		cloneErr := fmt.Errorf("%w: object too large", ErrGitRepositoryTooLarge)
+		rc.On("CloneRepository", ctxWithDeadline, r).Return("", "", cloneErr)
+		m := NewManager(cfg, db, nil, nil, withRepositoryCloner(rc))
+
+		err := m.ClaimOwnership(ctx, "repo1", org)
+		require.ErrorIs(t, err, ErrGitRepositoryTooLarge)
+		assert.NotErrorIs(t, err, hub.ErrInsufficientPrivilege)
+		assert.True(t, IsLimitError(err))
+		db.AssertExpectations(t)
+		rc.AssertExpectations(t)
 	})
 
 	t.Run("ownership claim failed: database error getting user email", func(t *testing.T) {
@@ -626,7 +709,7 @@ func TestClaimOwnership(t *testing.T) {
 		rc := &ClonerMock{}
 		var r *hub.Repository
 		_ = json.Unmarshal(opaRepoJSON, &r)
-		rc.On("CloneRepository", ctx, r).Return("", "", tests.ErrFake)
+		rc.On("CloneRepository", ctxWithDeadline, r).Return("", "", tests.ErrFake)
 		m := NewManager(cfg, db, nil, nil, withRepositoryCloner(rc))
 
 		err := m.ClaimOwnership(ctx, "repo1", org)
@@ -643,7 +726,7 @@ func TestClaimOwnership(t *testing.T) {
 		rc := &ClonerMock{}
 		var r *hub.Repository
 		_ = json.Unmarshal(opaRepoJSON, &r)
-		rc.On("CloneRepository", ctx, r).Return(".", "testdata", nil)
+		rc.On("CloneRepository", ctxWithDeadline, r).Return(".", "testdata", nil)
 		m := NewManager(cfg, db, nil, nil, withRepositoryCloner(rc))
 
 		err := m.ClaimOwnership(ctx, "repo1", org)
