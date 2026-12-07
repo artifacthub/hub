@@ -104,6 +104,12 @@ func (s *ImageStore) GetImage(ctx context.Context, imageID, version string) ([]b
 
 // SaveImage implements the image.Store interface.
 func (s *ImageStore) SaveImage(ctx context.Context, data []byte) (string, error) {
+	// Images that exceed the size allowed are not stored, no matter where
+	// they come from
+	if len(data) > img.MaxSize {
+		return "", img.ErrTooLarge
+	}
+
 	// Compute image hash using sha256
 	sum := sha256.Sum256(data)
 	originalHash := sum[:]

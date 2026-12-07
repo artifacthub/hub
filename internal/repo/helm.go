@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -12,50 +11,53 @@ import (
 
 	"github.com/artifacthub/hub/internal/httpw"
 	"github.com/artifacthub/hub/internal/hub"
-	"helm.sh/helm/v3/pkg/getter"
+	"github.com/artifacthub/hub/internal/limits"
+	"github.com/rs/zerolog/log"
+	"github.com/spf13/viper"
 	helmrepo "helm.sh/helm/v3/pkg/repo"
 	"sigs.k8s.io/yaml"
 )
 
 const (
+	// DefaultMaxHelmIndexSize is the maximum size allowed for the index file
+	// of a Helm repository when no other value has been configured.
+	DefaultMaxHelmIndexSize = 50 << 20
+
+	// MaxHelmIndexSizeKey is the configuration key of the maximum size allowed
+	// for the index file of a Helm repository.
+	MaxHelmIndexSizeKey = "limits.helmIndexSize"
+
+	helmIndexTimeout  = 10 * time.Second
 	helmRepoIndexFile = "index.yaml"
 )
 
 // HelmIndexLoader provides a mechanism to load a Helm repository index file,
 // verifying it is valid.
-type HelmIndexLoader struct{}
+type HelmIndexLoader struct {
+	maxSize int64
+}
+
+// NewHelmIndexLoader creates a new HelmIndexLoader instance, which does not
+// load index files larger than the limit set in the configuration provided.
+func NewHelmIndexLoader(cfg *viper.Viper) *HelmIndexLoader {
+	return &HelmIndexLoader{
+		maxSize: limits.Get(cfg, MaxHelmIndexSizeKey, DefaultMaxHelmIndexSize),
+	}
+}
 
 // LoadIndex downloads and parses the index file of the provided repository.
 func (l *HelmIndexLoader) LoadIndex(r *hub.Repository) (*helmrepo.IndexFile, string, error) {
-	transport, err := newHelmTransport()
+	maxSize := limits.OrDefault(l.maxSize, DefaultMaxHelmIndexSize)
+	indexBytes, err := downloadIndexFile(r, maxSize)
 	if err != nil {
 		return nil, "", err
 	}
-	repoConfig := &helmrepo.Entry{
-		Name:     r.Name,
-		URL:      r.URL,
-		Username: r.AuthUser,
-		Password: r.AuthPass,
-	}
-	getters := getter.Providers{
-		{
-			Schemes: []string{"http", "https"},
-			New: func(options ...getter.Option) (getter.Getter, error) {
-				return getter.NewHTTPGetter(
-					getter.WithTimeout(10*time.Second),
-					getter.WithTransport(transport),
-					getter.WithUserAgent(httpw.UserAgent),
-				)
-			},
-		},
-	}
-	chartRepository, err := helmrepo.NewChartRepository(repoConfig, getters)
-	if err != nil {
-		return nil, "", err
-	}
-	indexBytes, err := downloadIndexFile(chartRepository)
-	if err != nil {
-		return nil, "", err
+	if limits.Near(len(indexBytes), maxSize) {
+		log.Warn().
+			Str("url", r.URL).
+			Int("size", len(indexBytes)).
+			Int64("limit", maxSize).
+			Msg("helm index file size is over half of the limit")
 	}
 	indexFile, err := loadIndexFile(indexBytes)
 	if err != nil {
@@ -66,7 +68,8 @@ func (l *HelmIndexLoader) LoadIndex(r *hub.Repository) (*helmrepo.IndexFile, str
 
 // newHelmTransport returns the transport used to download index files. It is
 // based on the default transport so that any restrictions applied to it are
-// also enforced here, as the Helm getter uses its own transport otherwise.
+// also enforced here. Compression is disabled, like the Helm client does, so
+// the index file is received as it is served.
 func newHelmTransport() (*http.Transport, error) {
 	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
@@ -77,10 +80,12 @@ func newHelmTransport() (*http.Transport, error) {
 	return transport, nil
 }
 
-// downloadIndexFile downloads a Helm repository's index file.
-func downloadIndexFile(r *helmrepo.ChartRepository) ([]byte, error) {
+// downloadIndexFile downloads the index file of the Helm repository provided,
+// which cannot be larger than the maximum size provided. The Helm client is
+// not used because it reads the whole file regardless of its size.
+func downloadIndexFile(r *hub.Repository, maxSize int64) ([]byte, error) {
 	// Prepare index file url
-	parsedURL, err := url.Parse(r.Config.URL)
+	parsedURL, err := url.Parse(r.URL)
 	if err != nil {
 		return nil, err
 	}
@@ -89,14 +94,35 @@ func downloadIndexFile(r *helmrepo.ChartRepository) ([]byte, error) {
 	indexURL := parsedURL.String()
 
 	// Fetch index file content from remote location
-	resp, err := r.Client.Get(indexURL,
-		getter.WithURL(r.Config.URL),
-		getter.WithBasicAuth(r.Config.Username, r.Config.Password),
-	)
+	transport, err := newHelmTransport()
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(resp)
+	defer transport.CloseIdleConnections()
+	hc := &http.Client{
+		Timeout:   helmIndexTimeout,
+		Transport: transport,
+	}
+	req, err := httpw.NewRequest(http.MethodGet, indexURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if r.AuthUser != "" && r.AuthPass != "" {
+		req.SetBasicAuth(r.AuthUser, r.AuthPass)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to fetch %s : %s", indexURL, resp.Status)
+	}
+	data, err := limits.ReadBody(resp, maxSize)
+	if err != nil {
+		return nil, fmt.Errorf("error reading index file: %w", err)
+	}
+	return data, nil
 }
 
 // loadIndexFile reads and parses a Helm repository's index file.

@@ -17,6 +17,7 @@ import (
 	"github.com/artifacthub/hub/internal/handlers/helpers"
 	"github.com/artifacthub/hub/internal/httpw"
 	"github.com/artifacthub/hub/internal/hub"
+	"github.com/artifacthub/hub/internal/limits"
 	"github.com/artifacthub/hub/internal/oci"
 	"github.com/artifacthub/hub/internal/pkg"
 	"github.com/artifacthub/hub/internal/repo"
@@ -28,6 +29,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart/loader"
 )
 
@@ -1893,13 +1895,53 @@ func TestGetChartArchive(t *testing.T) {
 		hw := newHandlersWrapper()
 		hw.pm.On("Get", ctx, getPkgInput).Return(p3, nil)
 		ref := strings.TrimPrefix(p3ContentURL, hub.RepositoryOCIPrefix)
-		hw.op.On("PullLayer", ctx, ref, helm.ChartContentLayerMediaType, "", "").
+		hw.op.On("PullLayer", ctx, ref, helm.ChartContentLayerMediaType, "", "", int64(helm.DefaultMaxChartArchiveSize)).
 			Return(ocispec.Descriptor{}, nil, tests.ErrFake)
 		chrt, err := hw.h.getChartArchive(ctx, packageID, version)
 
 		assert.Equal(t, tests.ErrFake, err)
 		assert.Nil(t, chrt)
 		hw.assertExpectations(t)
+	})
+
+	t.Run("chart archive larger than the limit configured", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("http", func(t *testing.T) {
+			t.Parallel()
+
+			hw := newHandlersWrapper()
+			hw.h.cfg.Set(helm.MaxChartArchiveSizeKey, 10)
+			hw.pm.On("Get", ctx, getPkgInput).Return(p1, nil)
+			tgzReq, _ := httpw.NewRequest("GET", p1ContentURL, nil)
+			tgzReq = tgzReq.WithContext(ctx)
+			tgzReq.Header.Set("Accept-Encoding", "identity")
+			hw.hc.On("Do", tgzReq).Return(&http.Response{
+				Body:       io.NopCloser(strings.NewReader("more than ten bytes")),
+				StatusCode: http.StatusOK,
+			}, nil)
+			chrt, err := hw.h.getChartArchive(ctx, packageID, version)
+
+			require.ErrorIs(t, err, limits.ErrContentTooLarge)
+			assert.Nil(t, chrt)
+			hw.assertExpectations(t)
+		})
+
+		t.Run("oci", func(t *testing.T) {
+			t.Parallel()
+
+			hw := newHandlersWrapper()
+			hw.h.cfg.Set(helm.MaxChartArchiveSizeKey, 10)
+			hw.pm.On("Get", ctx, getPkgInput).Return(p3, nil)
+			ref := strings.TrimPrefix(p3ContentURL, hub.RepositoryOCIPrefix)
+			hw.op.On("PullLayer", ctx, ref, helm.ChartContentLayerMediaType, "", "", int64(10)).
+				Return(ocispec.Descriptor{}, nil, limits.ContentTooLargeError(10))
+			chrt, err := hw.h.getChartArchive(ctx, packageID, version)
+
+			require.ErrorIs(t, err, limits.ErrContentTooLarge)
+			assert.Nil(t, chrt)
+			hw.assertExpectations(t)
+		})
 	})
 
 	t.Run("error loading chart archive", func(t *testing.T) {
@@ -1973,7 +2015,7 @@ func TestGetChartArchive(t *testing.T) {
 		hw.pm.On("Get", ctx, getPkgInput).Return(p3, nil)
 		layerData, _ := os.ReadFile("testdata/pkg1-1.0.0.tgz")
 		ref := strings.TrimPrefix(p3ContentURL, hub.RepositoryOCIPrefix)
-		hw.op.On("PullLayer", ctx, ref, helm.ChartContentLayerMediaType, "", "").
+		hw.op.On("PullLayer", ctx, ref, helm.ChartContentLayerMediaType, "", "", int64(helm.DefaultMaxChartArchiveSize)).
 			Return(ocispec.Descriptor{}, layerData, nil)
 		chrt, err := hw.h.getChartArchive(ctx, packageID, version)
 

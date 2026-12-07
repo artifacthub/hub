@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/artifacthub/hub/internal/httpw"
+	"github.com/artifacthub/hub/internal/img"
 	"github.com/artifacthub/hub/internal/tests"
 	"github.com/jackc/pgx/v4"
 	"github.com/spf13/viper"
@@ -181,6 +182,17 @@ func TestSaveImage(t *testing.T) {
 	sumSvgImg := sha256.Sum256(svgImgData)
 	svgImgHash := sumSvgImg[:]
 	ctx := context.Background()
+
+	t.Run("image larger than the limit", func(t *testing.T) {
+		t.Parallel()
+		db := &tests.DBMock{}
+		s := NewImageStore(nil, db, nil)
+
+		imageID, err := s.SaveImage(ctx, make([]byte, img.MaxSize+1))
+		require.ErrorIs(t, err, img.ErrTooLarge)
+		assert.Empty(t, imageID)
+		db.AssertExpectations(t)
+	})
 
 	t.Run("successful png image registration", func(t *testing.T) {
 		t.Parallel()

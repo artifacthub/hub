@@ -17,6 +17,7 @@ import (
 	"github.com/artifacthub/hub/internal/authz"
 	"github.com/artifacthub/hub/internal/httpw"
 	"github.com/artifacthub/hub/internal/hub"
+	"github.com/artifacthub/hub/internal/limits"
 	"github.com/artifacthub/hub/internal/oci"
 	"github.com/artifacthub/hub/internal/tests"
 	"github.com/artifacthub/hub/internal/util"
@@ -196,6 +197,16 @@ func TestAdd(t *testing.T) {
 					URL:  "https://repo1.com",
 				},
 				errors.New("error loading index file"),
+			},
+			{
+				"the index file of the Helm repository provided exceeds the maximum size allowed",
+				"org1",
+				&hub.Repository{
+					Kind: hub.Helm,
+					Name: "repo1",
+					URL:  "https://repo1.com",
+				},
+				fmt.Errorf("error reading index file: %w", limits.ContentTooLargeError(DefaultMaxHelmIndexSize)),
 			},
 			{
 				"private repositories not allowed",
@@ -1090,6 +1101,25 @@ func TestGetMetadata(t *testing.T) {
 		hc.AssertExpectations(t)
 	})
 
+	t.Run("remote file (http): repository metadata file too large", func(t *testing.T) {
+		t.Parallel()
+		hc := &tests.HTTPClientMock{}
+		hc.On("Do", ymlReq).Return(&http.Response{
+			Body:       io.NopCloser(bytes.NewReader(make([]byte, maxMetadataFileSize+1))),
+			StatusCode: http.StatusOK,
+		}, nil)
+		m := NewManager(cfg, nil, nil, hc)
+
+		// The other extension is not tried, as that would hide the error
+		r := &hub.Repository{
+			Kind: hub.Helm,
+			URL:  repoURL,
+		}
+		_, err := m.GetMetadata(r, nil, "")
+		assert.ErrorIs(t, err, limits.ErrContentTooLarge)
+		hc.AssertExpectations(t)
+	})
+
 	t.Run("remote file (http): success", func(t *testing.T) {
 		t.Parallel()
 		hc := &tests.HTTPClientMock{}
@@ -1158,7 +1188,7 @@ func TestGetMetadata(t *testing.T) {
 	t.Run("remote file (oci): error pulling metadata layer", func(t *testing.T) {
 		t.Parallel()
 		op := &oci.PullerMock{}
-		op.On("PullLayer", mock.Anything, ociRef, MetadataLayerMediaType, "", "").
+		op.On("PullLayer", mock.Anything, ociRef, MetadataLayerMediaType, "", "", int64(maxMetadataFileSize)).
 			Return(ocispec.Descriptor{}, nil, tests.ErrFake)
 		m := NewManager(cfg, nil, nil, nil, WithOCIPuller(op))
 
@@ -1175,7 +1205,7 @@ func TestGetMetadata(t *testing.T) {
 	t.Run("remote file (oci): metadata layer not found", func(t *testing.T) {
 		t.Parallel()
 		op := &oci.PullerMock{}
-		op.On("PullLayer", mock.Anything, ociRef, MetadataLayerMediaType, "", "").
+		op.On("PullLayer", mock.Anything, ociRef, MetadataLayerMediaType, "", "", int64(maxMetadataFileSize)).
 			Return(ocispec.Descriptor{}, nil, oci.ErrLayerNotFound)
 		m := NewManager(cfg, nil, nil, nil, WithOCIPuller(op))
 
@@ -1192,7 +1222,7 @@ func TestGetMetadata(t *testing.T) {
 	t.Run("remote file (oci): success", func(t *testing.T) {
 		t.Parallel()
 		op := &oci.PullerMock{}
-		op.On("PullLayer", mock.Anything, ociRef, MetadataLayerMediaType, "", "").
+		op.On("PullLayer", mock.Anything, ociRef, MetadataLayerMediaType, "", "", int64(maxMetadataFileSize)).
 			Return(ocispec.Descriptor{}, expectedMetadataYaml, nil)
 		m := NewManager(cfg, nil, nil, nil, WithOCIPuller(op))
 
@@ -1209,7 +1239,7 @@ func TestGetMetadata(t *testing.T) {
 	t.Run("remote file (oci - with creds): success", func(t *testing.T) {
 		t.Parallel()
 		op := &oci.PullerMock{}
-		op.On("PullLayer", mock.Anything, ociRef, MetadataLayerMediaType, "user", "pass").
+		op.On("PullLayer", mock.Anything, ociRef, MetadataLayerMediaType, "user", "pass", int64(maxMetadataFileSize)).
 			Return(ocispec.Descriptor{}, expectedMetadataYaml, nil)
 		m := NewManager(cfg, nil, nil, nil, WithOCIPuller(op))
 

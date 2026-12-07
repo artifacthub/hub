@@ -1,6 +1,7 @@
 package oci
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/artifacthub/hub/internal/httpw"
 	"github.com/artifacthub/hub/internal/hub"
+	"github.com/artifacthub/hub/internal/limits"
 )
 
 const (
@@ -42,6 +44,24 @@ const (
 	// a manifest.
 	contentDigestHeader = "Docker-Content-Digest"
 
+	// maxIndexDepth is the maximum number of levels of indexes walked while
+	// looking for a layer, including the index referenced.
+	maxIndexDepth = 3
+
+	// maxManifestEntries is the maximum number of entries (manifests in an
+	// index, or layers in a manifest) allowed in each of the manifests and
+	// indexes read while looking for a layer.
+	maxManifestEntries = 512
+
+	// maxManifestSize is the maximum size allowed for the manifests and indexes
+	// read while looking for a layer. It matches the limit the registry client
+	// applies to other metadata.
+	maxManifestSize = 4 << 20
+
+	// maxManifestsFetched is the maximum number of manifests and indexes
+	// fetched while looking for a layer, not including the one referenced.
+	maxManifestsFetched = 64
+
 	// maxRedirects is the maximum number of redirects allowed per request. The
 	// registry client replaces the limit set by default in the http client.
 	maxRedirects = 10
@@ -51,6 +71,10 @@ var (
 	// ErrArtifactNotFound indicates that the requested artifact was not found
 	// in the registry.
 	ErrArtifactNotFound = errors.New("artifact not found")
+
+	// ErrArtifactTooComplex indicates that the manifests of an OCI artifact
+	// exceed the limits allowed when looking for a layer in them.
+	ErrArtifactTooComplex = errors.New("artifact too complex")
 
 	// ErrLayerNotFound indicates that the requested layer was not found in the
 	// OCI artifact provided.
@@ -98,13 +122,15 @@ func NewPuller(cfg *viper.Viper) *Puller {
 }
 
 // PullLayer pulls the first layer of the media type provided from the OCI
-// artifact at the given reference.
+// artifact at the given reference. The layer is kept in memory, so it is not
+// pulled when it is larger than the maximum size provided.
 func (p *Puller) PullLayer(
 	ctx context.Context,
 	imageRef,
 	mediaType,
 	username,
 	password string,
+	maxSize int64,
 ) (ocispec.Descriptor, []byte, error) {
 	// Parse the reference of the requested artifact
 	ref, err := name.ParseReference(imageRef)
@@ -125,13 +151,23 @@ func (p *Puller) PullLayer(
 	}
 	defer manifestReader.Close()
 
-	manifestData, err := io.ReadAll(manifestReader)
+	if err := checkDescriptorSize(manifestDesc, "manifest", maxManifestSize); err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	manifestData, err := readDescriptorData(manifestReader, "manifest", maxManifestSize)
 	if err != nil {
 		return ocispec.Descriptor{}, nil, err
 	}
 
 	// Walk the artifact graph until the requested layer is found
-	return findLayerInDescriptor(ctx, repo, manifestDesc, manifestData, mediaType, map[string]struct{}{})
+	finder := &layerFinder{
+		repo:      repo,
+		mediaType: mediaType,
+		maxSize:   maxSize,
+		visited:   make(map[string]struct{}),
+	}
+	finder.visit(manifestDesc)
+	return finder.find(ctx, manifestDesc, manifestData, 0)
 }
 
 // SignatureChecker is a hub.OCISignatureChecker implementation.
@@ -354,62 +390,50 @@ func (t *registryTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return resp, nil
 }
 
-// fetchDescriptorData fetches and reads the content addressed by the provided
-// descriptor.
-func fetchDescriptorData(
-	ctx context.Context,
-	repo registryRepository,
-	desc ocispec.Descriptor,
-) (ocispec.Descriptor, []byte, error) {
-	reader, err := repo.Fetch(ctx, desc)
-	if err != nil {
-		return ocispec.Descriptor{}, nil, translateRegistryError(err)
-	}
-	defer reader.Close()
+// layerFinder looks for a layer with a given media type in the manifests of an
+// OCI artifact. The registry decides how many manifests and indexes there are
+// and how they reference each other, so the finder limits how much of them it
+// reads and keeps in memory.
+type layerFinder struct {
+	repo      registryRepository
+	mediaType string
+	maxSize   int64
 
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return ocispec.Descriptor{}, nil, err
-	}
-	return desc, data, nil
+	fetched int
+	visited map[string]struct{}
 }
 
-// findLayerInDescriptor walks OCI manifests and indexes until it finds a layer
-// with the requested media type.
-func findLayerInDescriptor(
+// find walks the manifest or index provided, which is located at the given
+// depth, until it finds the layer requested. The layer is not fetched when it
+// is larger than the maximum size allowed.
+func (f *layerFinder) find(
 	ctx context.Context,
-	repo registryRepository,
 	desc ocispec.Descriptor,
 	data []byte,
-	mediaType string,
-	visited map[string]struct{},
+	depth int,
 ) (ocispec.Descriptor, []byte, error) {
-	if desc.Digest != "" {
-		if _, ok := visited[desc.Digest.String()]; ok {
-			return ocispec.Descriptor{}, nil, ErrLayerNotFound
-		}
-		visited[desc.Digest.String()] = struct{}{}
-	}
-
 	// Traverse index children before concluding the layer is missing
 	index, isIndex, err := indexFromDescriptor(desc, data)
 	if err != nil {
 		return ocispec.Descriptor{}, nil, err
 	}
 	if isIndex {
+		if depth >= maxIndexDepth {
+			return ocispec.Descriptor{}, nil, fmt.Errorf("%w: too many nested indexes", ErrArtifactTooComplex)
+		}
 		for _, child := range index.Manifests {
-			childDesc, childData, err := fetchDescriptorData(ctx, repo, child)
+			if !f.visit(child) {
+				continue
+			}
+			if f.fetched >= maxManifestsFetched {
+				return ocispec.Descriptor{}, nil, fmt.Errorf("%w: too many manifests", ErrArtifactTooComplex)
+			}
+			f.fetched++
+			childData, err := fetchDescriptorData(ctx, f.repo, child, "manifest", maxManifestSize)
 			if err != nil {
 				return ocispec.Descriptor{}, nil, err
 			}
-			layerDesc, layerData, err := findLayerInDescriptor(
-				ctx,
-				repo,
-				childDesc,
-				childData,
-				mediaType,
-				visited,
-			)
+			layerDesc, layerData, err := f.find(ctx, child, childData, depth+1)
 			if err == nil {
 				return layerDesc, layerData, nil
 			}
@@ -426,11 +450,119 @@ func findLayerInDescriptor(
 		return ocispec.Descriptor{}, nil, err
 	}
 	for _, layer := range manifest.Layers {
-		if layer.MediaType == mediaType {
-			return fetchDescriptorData(ctx, repo, layer)
+		if layer.MediaType == f.mediaType {
+			layerData, err := fetchDescriptorData(ctx, f.repo, layer, "layer", f.maxSize)
+			if err != nil {
+				return ocispec.Descriptor{}, nil, err
+			}
+			return layer, layerData, nil
 		}
 	}
 	return ocispec.Descriptor{}, nil, ErrLayerNotFound
+}
+
+// visit records the manifest or index described as visited, returning false
+// if it had been visited already. This prevents cycles and reading the same
+// content more than once.
+func (f *layerFinder) visit(desc ocispec.Descriptor) bool {
+	if desc.Digest == "" {
+		return true
+	}
+	if _, ok := f.visited[desc.Digest.String()]; ok {
+		return false
+	}
+	f.visited[desc.Digest.String()] = struct{}{}
+	return true
+}
+
+// checkDescriptorSize checks that the size declared by the descriptor provided,
+// which describes content of the kind given (e.g. manifest), is not larger than
+// the maximum provided.
+func checkDescriptorSize(desc ocispec.Descriptor, kind string, maxSize int64) error {
+	if desc.Size > maxSize {
+		return fmt.Errorf("error reading %s: %w", kind, limits.ContentTooLargeError(maxSize))
+	}
+	return nil
+}
+
+// fetchDescriptorData fetches and reads the content addressed by the provided
+// descriptor, which is not requested when the size it declares is larger than
+// the maximum provided.
+func fetchDescriptorData(
+	ctx context.Context,
+	repo registryRepository,
+	desc ocispec.Descriptor,
+	kind string,
+	maxSize int64,
+) ([]byte, error) {
+	if err := checkDescriptorSize(desc, kind, maxSize); err != nil {
+		return nil, err
+	}
+	reader, err := repo.Fetch(ctx, desc)
+	if err != nil {
+		return nil, translateRegistryError(err)
+	}
+	defer reader.Close()
+
+	return readDescriptorData(reader, kind, maxSize)
+}
+
+// readDescriptorData reads content of the kind given (e.g. manifest) from the
+// reader provided. The registry may send more content than declared in its
+// descriptor, so the maximum size provided is enforced while reading it.
+func readDescriptorData(r io.Reader, kind string, maxSize int64) ([]byte, error) {
+	data, err := limits.ReadAll(r, maxSize)
+	if err != nil {
+		return nil, fmt.Errorf("error reading %s: %w", kind, err)
+	}
+	return data, nil
+}
+
+// descriptors is a list of descriptors with no more than maxManifestEntries
+// entries. The limit is enforced while decoding the list, as a document full
+// of tiny entries would take many times its size in memory once decoded.
+type descriptors []ocispec.Descriptor
+
+// UnmarshalJSON implements the json.Unmarshaler interface.
+func (d *descriptors) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if token == nil {
+		*d = nil
+		return nil
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '[' {
+		return errors.New("invalid list of descriptors")
+	}
+	list := descriptors{}
+	for dec.More() {
+		if len(list) == maxManifestEntries {
+			return fmt.Errorf("%w: too many entries in a manifest or index", ErrArtifactTooComplex)
+		}
+		var desc ocispec.Descriptor
+		if err := dec.Decode(&desc); err != nil {
+			return err
+		}
+		list = append(list, desc)
+	}
+	*d = list
+	return nil
+}
+
+// imageIndex contains the fields of an OCI index or Docker manifest list used
+// to look for a layer.
+type imageIndex struct {
+	MediaType string      `json:"mediaType"`
+	Manifests descriptors `json:"manifests"`
+}
+
+// imageManifest contains the fields of an OCI manifest used to look for a
+// layer.
+type imageManifest struct {
+	Layers descriptors `json:"layers"`
 }
 
 // indexFromDescriptor returns the parsed OCI index when the payload should be
@@ -438,13 +570,13 @@ func findLayerInDescriptor(
 func indexFromDescriptor(
 	desc ocispec.Descriptor,
 	data []byte,
-) (*ocispec.Index, bool, error) {
+) (*imageIndex, bool, error) {
 	isExplicitIndex := desc.MediaType == string(ggcrtypes.OCIImageIndex) ||
 		desc.MediaType == string(ggcrtypes.DockerManifestList)
 
-	var index ocispec.Index
+	var index imageIndex
 	if err := json.Unmarshal(data, &index); err != nil {
-		if isExplicitIndex {
+		if isExplicitIndex || errors.Is(err, ErrArtifactTooComplex) {
 			return nil, false, err
 		}
 		return nil, false, nil
@@ -514,8 +646,8 @@ func translateRegistryError(err error) error {
 }
 
 // unmarshalManifest decodes a JSON OCI manifest document.
-func unmarshalManifest(data []byte) (*ocispec.Manifest, error) {
-	var manifest ocispec.Manifest
+func unmarshalManifest(data []byte) (*imageManifest, error) {
+	var manifest imageManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return nil, err
 	}

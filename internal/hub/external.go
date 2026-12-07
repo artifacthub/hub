@@ -50,6 +50,7 @@ type OCIPuller interface {
 		mediaType,
 		username,
 		password string,
+		maxSize int64,
 	) (ocispec.Descriptor, []byte, error)
 }
 

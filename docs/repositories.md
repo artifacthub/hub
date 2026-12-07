@@ -41,6 +41,7 @@ This guide also contains additional information about the following repositories
   - [Ownership claim](#ownership-claim)
   - [Private repositories](#private-repositories)
   - [Repository files](#repository-files)
+  - [Size limits](#size-limits)
 
 ## Verified publisher
 
@@ -98,3 +99,19 @@ Artifact Hub applies the following rules when processing repositories:
 - Packages names cannot be `.` or contain `/`, `\` or `..`.
 
 Files that do not comply with these rules are not read, and packages using an invalid name are not registered. This may prevent the affected packages from being listed.
+
+## Size limits
+
+Artifact Hub limits the size of the content it obtains from remote locations when processing repositories:
+
+- The index file of a Helm repository cannot be larger than 50 MiB. Repositories with a larger index file are not processed.
+- Helm chart archives cannot be larger than 20 MiB. Chart versions with a larger archive are not processed.
+- The repository metadata file cannot be larger than 1 MiB when it is fetched from a remote location (a Helm repository or an OCI registry).
+- Helm provenance files and the readme files of container images cannot be larger than 1 MiB.
+- The config of a container image cannot be larger than 4 MiB when it is read to get the labels of the image.
+- When content is obtained from an OCI artifact (repository metadata, Helm charts and provenance files), each of its manifests and indexes cannot be larger than 4 MiB or have more than 512 entries (manifests or layers). Up to 3 levels of indexes are followed, and no more than 64 manifests are fetched to locate the content.
+- Logo images cannot be larger than 2 MiB. Unless they are in SVG format, they cannot have more than 16 megapixels (e.g. 4096x4096) or a side longer than 16384 pixels either. This also applies to the images read from a git repository and to the ones uploaded from the control panel.
+
+The limits for the Helm index file and chart archives are defaults: you can change them in your own Artifact Hub deployment with the `limits.helmIndexSize` and `limits.helmChartArchiveSize` configuration settings.
+
+Content that exceeds these limits is not processed, and the corresponding error is added to the repository's tracking errors log when applicable.

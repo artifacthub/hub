@@ -11,6 +11,8 @@ import ReactCrop, { centerCrop, Crop, makeAspectCrop, PixelCrop } from 'react-im
 import API from '../../api';
 import { ErrorKind, LogoImage } from '../../types';
 import alertDispatcher from '../../utils/alertDispatcher';
+import compoundErrorMessage from '../../utils/compoundErrorMessage';
+import getCropScale from '../../utils/getCropScale';
 import Image from './Image';
 import styles from './InputFileField.module.css';
 import Loading from './Loading';
@@ -27,6 +29,13 @@ interface Props {
   placeholderIcon?: JSX.Element;
   circularCrop: boolean;
 }
+
+// Maximum side length of the cropped images, in pixels. The largest version of
+// an image the server keeps is half of this, and an image of this size encoded
+// as PNG is never larger than MAX_IMAGE_SIZE
+const MAX_CROPPED_IMAGE_SIDE = 640;
+// Maximum size of the images accepted by the server, in bytes
+const MAX_IMAGE_SIZE = 2 * 1024 * 1024;
 
 const InputFileField = (props: Props) => {
   const imgRef = useRef(null);
@@ -53,7 +62,7 @@ const InputFileField = (props: Props) => {
       if (err.kind !== ErrorKind.Unauthorized) {
         alertDispatcher.postAlert({
           type: 'danger',
-          message: 'An error occurred saving the image, please try again later.',
+          message: compoundErrorMessage(err, 'An error occurred saving the image'),
         });
       } else {
         props.onAuthError();
@@ -61,11 +70,17 @@ const InputFileField = (props: Props) => {
     }
   }
 
+  // The input is cleared so that selecting the same file again triggers a new
+  // change event (e.g. after editing a file that was rejected)
+  const resetFileInput = () => {
+    if (!isNull(fileInput) && !isNull(fileInput.current)) {
+      fileInput.current.value = '';
+    }
+  };
+
   const onClose = () => {
     setOpenStatus(false);
-    if (!isNull(fileInput) && !isNull(fileInput.current)) {
-      fileInput.current!.value = '';
-    }
+    resetFileInput();
     setCrop(undefined);
     setUpImg(null);
     setCompletedCrop(null);
@@ -121,10 +136,19 @@ const InputFileField = (props: Props) => {
           type: 'danger',
           message: 'Sorry, only images are accepted',
         });
+        resetFileInput();
       } else {
         const type = file.type;
         if (type === 'image/svg+xml') {
-          saveOriginal(file);
+          if (file.size > MAX_IMAGE_SIZE) {
+            alertDispatcher.postAlert({
+              type: 'danger',
+              message: 'Sorry, images larger than 2MB are not accepted',
+            });
+            resetFileInput();
+          } else {
+            saveOriginal(file);
+          }
         } else {
           setOpenStatus(true);
           const reader = new FileReader();
@@ -176,12 +200,12 @@ const InputFileField = (props: Props) => {
         const scaleX = img.naturalWidth / img.width;
         const scaleY = img.naturalHeight / img.height;
         const ctx = canvas.getContext('2d');
-        const pixelRatio = window.devicePixelRatio;
+        const scale = getCropScale(tmpCrop.width, tmpCrop.height, window.devicePixelRatio, MAX_CROPPED_IMAGE_SIDE);
 
-        canvas.width = tmpCrop.width * pixelRatio;
-        canvas.height = tmpCrop.height * pixelRatio;
+        canvas.width = tmpCrop.width * scale;
+        canvas.height = tmpCrop.height * scale;
 
-        ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+        ctx.setTransform(scale, 0, 0, scale, 0, 0);
         ctx.imageSmoothingQuality = 'high';
 
         ctx.drawImage(
@@ -261,11 +285,21 @@ const InputFileField = (props: Props) => {
           closeButton={
             <>
               <button
+                type="button"
                 className="btn btn-sm btn-outline-secondary"
                 onClick={() => {
                   if (!isNull(image)) {
-                    saveImage(image);
-                    onClose();
+                    // The dialog is kept open when the original image is not
+                    // accepted, so that it can be cropped instead
+                    if (image.size > MAX_IMAGE_SIZE) {
+                      alertDispatcher.postAlert({
+                        type: 'danger',
+                        message: 'The original image is larger than 2MB, please crop it instead.',
+                      });
+                    } else {
+                      saveImage(image);
+                      onClose();
+                    }
                   }
                 }}
                 disabled={isNull(image)}

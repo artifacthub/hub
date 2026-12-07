@@ -183,14 +183,23 @@ func (h *Handlers) Index(w http.ResponseWriter, r *http.Request) {
 
 // SaveImage is an http handler that stores the provided image returning its id.
 func (h *Handlers) SaveImage(w http.ResponseWriter, r *http.Request) {
-	data, err := io.ReadAll(r.Body)
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, img.MaxSize))
 	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			helpers.RenderErrorWithCodeJSON(w, img.ErrTooLarge, http.StatusRequestEntityTooLarge)
+			return
+		}
 		h.logger.Error().Err(err).Str("method", "SaveImage").Msg("error reading body data")
 		helpers.RenderErrorJSON(w, err)
 		return
 	}
 	imageID, err := h.imageStore.SaveImage(r.Context(), data)
 	if err != nil {
+		if errors.Is(err, img.ErrTooLarge) {
+			helpers.RenderErrorWithCodeJSON(w, err, http.StatusBadRequest)
+			return
+		}
 		h.logger.Error().Err(err).Str("method", "SaveImage").Send()
 		helpers.RenderErrorJSON(w, err)
 		return

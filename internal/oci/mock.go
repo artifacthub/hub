@@ -20,8 +20,9 @@ func (m *PullerMock) PullLayer(
 	mediaType,
 	username,
 	password string,
+	maxSize int64,
 ) (ocispec.Descriptor, []byte, error) {
-	args := m.Called(ctx, ref, mediaType, username, password)
+	args := m.Called(ctx, ref, mediaType, username, password, maxSize)
 	desc, _ := args.Get(0).(ocispec.Descriptor)
 	data, _ := args.Get(1).([]byte)
 	return desc, data, args.Error(2)

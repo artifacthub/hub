@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -20,6 +19,7 @@ import (
 	"github.com/artifacthub/hub/internal/httpw"
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/img"
+	"github.com/artifacthub/hub/internal/limits"
 	"github.com/artifacthub/hub/internal/oci"
 	"github.com/artifacthub/hub/internal/pkg"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -58,6 +58,14 @@ const (
 	prereleaseAnnotation           = "io.artifacthub.package.prerelease"
 	readmeURLAnnotation            = "io.artifacthub.package.readme-url"
 	securityUpdatesAnnotation      = "io.artifacthub.package.contains-security-updates"
+
+	// maxConfigSize is the maximum size allowed for the config of an image,
+	// which is read to get the labels of the image.
+	maxConfigSize = 4 << 20
+
+	// maxReadmeSize is the maximum size allowed for the readme file of a
+	// package.
+	maxReadmeSize = 1 << 20
 )
 
 var (
@@ -237,7 +245,7 @@ func PreparePackage(
 
 	// Readme
 	if v, ok := md[readmeURLAnnotation]; ok {
-		data, err := getContent(ctx, hc, v)
+		data, err := getContent(ctx, hc, v, maxReadmeSize)
 		if err != nil {
 			errs = multierror.Append(errs, fmt.Errorf("error getting readme file content: %w", err))
 		} else {
@@ -365,11 +373,13 @@ func PreparePackage(
 	return p, nil
 }
 
-// getContent returns the content of the url provided.
+// getContent returns the content of the url provided, which cannot be larger
+// than the maximum size provided.
 func getContent(
 	ctx context.Context,
 	hc hub.HTTPClient,
 	u string,
+	maxSize int64,
 ) ([]byte, error) {
 	req, err := httpw.NewRequest("GET", u, nil)
 	if err != nil {
@@ -385,7 +395,7 @@ func getContent(
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
-		return io.ReadAll(resp.Body)
+		return limits.ReadBody(resp, maxSize)
 	}
 	return nil, fmt.Errorf("unexpected status code received: %d", resp.StatusCode)
 }
@@ -483,6 +493,25 @@ func getMetadataFromIndex(indexManifest *v1.IndexManifest) map[string]string {
 	return md
 }
 
+// getLabelsFromConfig returns the labels available in the config of the image
+// provided. The config is kept in memory and the registry client reads as much
+// as the manifest declares, so it is not requested when it is too large.
+func getLabelsFromConfig(image v1.Image, imageManifest *v1.Manifest) (map[string]string, error) {
+	switch size := imageManifest.Config.Size; {
+	case size <= 0:
+		// The registry client does not limit what it reads when the size
+		// declared is not known
+		return nil, fmt.Errorf("error reading image config: invalid size (%d)", size)
+	case size > maxConfigSize:
+		return nil, fmt.Errorf("error reading image config: %w", limits.ContentTooLargeError(maxConfigSize))
+	}
+	configFile, err := image.ConfigFile()
+	if err != nil {
+		return nil, err
+	}
+	return configFile.Config.Labels, nil
+}
+
 // getMetadataFromImage returns the metadata available in the image manifest or
 // config, depending on the manifest media type.
 func getMetadataFromImage(image v1.Image, imageManifest *v1.Manifest) (map[string]string, error) {
@@ -493,18 +522,18 @@ func getMetadataFromImage(image v1.Image, imageManifest *v1.Manifest) (map[strin
 		if containsSomeMetadata(imageManifest.Annotations) {
 			maps.Copy(md, imageManifest.Annotations)
 		} else {
-			configFile, err := image.ConfigFile()
+			labels, err := getLabelsFromConfig(image, imageManifest)
 			if err != nil {
 				return nil, err
 			}
-			maps.Copy(md, configFile.Config.Labels)
+			maps.Copy(md, labels)
 		}
 	case types.DockerManifestSchema2:
-		configFile, err := image.ConfigFile()
+		labels, err := getLabelsFromConfig(image, imageManifest)
 		if err != nil {
 			return nil, err
 		}
-		maps.Copy(md, configFile.Config.Labels)
+		maps.Copy(md, labels)
 	default:
 		return nil, errUnsupportedMediaType
 	}
