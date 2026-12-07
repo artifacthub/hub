@@ -70,11 +70,17 @@ const InputFileField = (props: Props) => {
     }
   }
 
+  // The input is cleared so that selecting the same file again triggers a new
+  // change event (e.g. after editing a file that was rejected)
+  const resetFileInput = () => {
+    if (!isNull(fileInput) && !isNull(fileInput.current)) {
+      fileInput.current.value = '';
+    }
+  };
+
   const onClose = () => {
     setOpenStatus(false);
-    if (!isNull(fileInput) && !isNull(fileInput.current)) {
-      fileInput.current!.value = '';
-    }
+    resetFileInput();
     setCrop(undefined);
     setUpImg(null);
     setCompletedCrop(null);
@@ -130,6 +136,7 @@ const InputFileField = (props: Props) => {
           type: 'danger',
           message: 'Sorry, only images are accepted',
         });
+        resetFileInput();
       } else {
         const type = file.type;
         if (type === 'image/svg+xml') {
@@ -138,6 +145,7 @@ const InputFileField = (props: Props) => {
               type: 'danger',
               message: 'Sorry, images larger than 2MB are not accepted',
             });
+            resetFileInput();
           } else {
             saveOriginal(file);
           }
@@ -277,6 +285,7 @@ const InputFileField = (props: Props) => {
           closeButton={
             <>
               <button
+                type="button"
                 className="btn btn-sm btn-outline-secondary"
                 onClick={() => {
                   if (!isNull(image)) {

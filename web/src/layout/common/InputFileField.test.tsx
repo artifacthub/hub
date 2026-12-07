@@ -151,6 +151,8 @@ describe('InputFileField', () => {
       message: 'Sorry, images larger than 2MB are not accepted',
     });
     expect(API.saveImage).not.toHaveBeenCalled();
+    // Cleared so that the same file can be selected again once edited
+    expect(input).toHaveProperty('value', '');
   });
 
   it('saves the original image when it is as large as the size allowed', async () => {
@@ -188,6 +190,26 @@ describe('InputFileField', () => {
     expect(screen.getByRole('button', { name: 'Save original' })).toBeEnabled();
   });
 
+  it('does not submit the form it is rendered in when saving the original image', async () => {
+    const onSubmitMock = jest.fn((e) => e.preventDefault());
+    render(
+      <form onSubmit={onSubmitMock}>
+        <InputFileField {...defaultProps} />
+      </form>
+    );
+    const input = screen.getByLabelText('message');
+    const file = new File([new Uint8Array(MAX_IMAGE_SIZE + 1)], 'testImage.png', { type: 'image/png' });
+    await userEvent.upload(input, file);
+
+    const saveBtn = await screen.findByRole('button', { name: 'Save original' });
+    expect(saveBtn).toHaveProperty('type', 'button');
+    await userEvent.click(saveBtn);
+
+    expect(alertDispatcher.postAlert).toHaveBeenCalledTimes(1);
+    expect(onSubmitMock).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toHaveClass('d-block');
+  });
+
   it('calls alertDispatcher when file is not an image', async () => {
     vi.mocked(API).saveImage.mockResolvedValue({ imageId: '16782' });
     render(<InputFileField {...defaultProps} />);
@@ -200,5 +222,6 @@ describe('InputFileField', () => {
       type: 'danger',
       message: 'Sorry, only images are accepted',
     });
+    expect(input).toHaveProperty('value', '');
   });
 });
