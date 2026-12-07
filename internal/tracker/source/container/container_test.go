@@ -2,15 +2,21 @@ package container
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/artifacthub/hub/internal/httpw"
 	"github.com/artifacthub/hub/internal/hub"
+	"github.com/artifacthub/hub/internal/limits"
+	"github.com/artifacthub/hub/internal/tests"
 	"github.com/artifacthub/hub/internal/tracker/source"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -156,4 +162,118 @@ func TestTrackerSourceBypassDigestCheck(t *testing.T) {
 	assert.Empty(t, packages)
 	assert.Positive(t, requests.Load())
 	sw.AssertExpectations(t)
+}
+
+func TestGetLabelsFromConfig(t *testing.T) {
+	t.Parallel()
+
+	t.Run("config within the limit", func(t *testing.T) {
+		t.Parallel()
+
+		image := &imageMock{labels: map[string]string{"key": "value"}}
+		labels, err := getLabelsFromConfig(image, &v1.Manifest{
+			Config: v1.Descriptor{Size: maxConfigSize},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, image.labels, labels)
+		assert.True(t, image.configRead)
+	})
+
+	t.Run("config larger than the limit", func(t *testing.T) {
+		t.Parallel()
+
+		image := &imageMock{}
+		labels, err := getLabelsFromConfig(image, &v1.Manifest{
+			Config: v1.Descriptor{Size: maxConfigSize + 1},
+		})
+		require.ErrorIs(t, err, limits.ErrContentTooLarge)
+		assert.Nil(t, labels)
+		assert.False(t, image.configRead)
+	})
+
+	t.Run("config with an invalid size", func(t *testing.T) {
+		t.Parallel()
+
+		// The registry client considers -1 an unknown size, and it does not
+		// limit what it reads in that case
+		for _, size := range []int64{0, -1, -100} {
+			image := &imageMock{}
+			labels, err := getLabelsFromConfig(image, &v1.Manifest{
+				Config: v1.Descriptor{Size: size},
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "invalid size")
+			assert.Nil(t, labels)
+			assert.False(t, image.configRead)
+		}
+	})
+}
+
+func TestGetContent(t *testing.T) {
+	t.Parallel()
+
+	const contentURL = "https://example.com/README.md"
+	ctx := context.Background()
+	req, _ := httpw.NewRequest("GET", contentURL, nil)
+	req = req.WithContext(ctx)
+
+	t.Run("content within the limit", func(t *testing.T) {
+		t.Parallel()
+
+		hc := &tests.HTTPClientMock{}
+		hc.On("Do", req).Return(&http.Response{
+			Body:       io.NopCloser(strings.NewReader("readme")),
+			StatusCode: http.StatusOK,
+		}, nil)
+
+		data, err := getContent(ctx, hc, contentURL, 6)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("readme"), data)
+		hc.AssertExpectations(t)
+	})
+
+	t.Run("content larger than the limit", func(t *testing.T) {
+		t.Parallel()
+
+		hc := &tests.HTTPClientMock{}
+		hc.On("Do", req).Return(&http.Response{
+			Body:       io.NopCloser(strings.NewReader("readme")),
+			StatusCode: http.StatusOK,
+		}, nil)
+
+		data, err := getContent(ctx, hc, contentURL, 5)
+		require.ErrorIs(t, err, limits.ErrContentTooLarge)
+		assert.Nil(t, data)
+		hc.AssertExpectations(t)
+	})
+
+	t.Run("unexpected status code received", func(t *testing.T) {
+		t.Parallel()
+
+		hc := &tests.HTTPClientMock{}
+		hc.On("Do", req).Return(&http.Response{
+			Body:       io.NopCloser(strings.NewReader("")),
+			StatusCode: http.StatusNotFound,
+		}, nil)
+
+		data, err := getContent(ctx, hc, contentURL, 5)
+		require.Error(t, err)
+		assert.Nil(t, data)
+		hc.AssertExpectations(t)
+	})
+}
+
+// imageMock is a v1.Image implementation that only provides a config file,
+// keeping track of whether it has been read.
+type imageMock struct {
+	v1.Image
+
+	configRead bool
+	labels     map[string]string
+}
+
+// ConfigFile implements the v1.Image interface.
+func (i *imageMock) ConfigFile() (*v1.ConfigFile, error) {
+	i.configRead = true
+	return &v1.ConfigFile{Config: v1.Config{Labels: i.labels}}, nil
 }

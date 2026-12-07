@@ -36,7 +36,7 @@ func TestRegistryClientsEnforceDefaultTransportsRestrictions(t *testing.T) {
 	registry := strings.TrimPrefix(srv.URL, "http://")
 
 	t.Run("oras", func(t *testing.T) {
-		_, _, err := NewPuller(nil).PullLayer(context.Background(), registry+"/repo:1.0.0", "media/type", "", "")
+		_, _, err := NewPuller(nil).PullLayer(context.Background(), registry+"/repo:1.0.0", "media/type", "", "", 1<<20)
 		require.ErrorIs(t, err, util.ErrRestrictedConnection)
 	})
 

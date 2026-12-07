@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/artifacthub/hub/internal/httpw"
 	"github.com/artifacthub/hub/internal/hub"
+	"github.com/artifacthub/hub/internal/limits"
 	"github.com/artifacthub/hub/internal/oci"
 	"github.com/artifacthub/hub/internal/util"
 	"github.com/go-git/go-git/v5"
@@ -55,6 +55,10 @@ const (
 
 	artifacthubTag        = "artifacthub.io"
 	maxContainerImageTags = 10
+
+	// maxMetadataFileSize is the maximum size allowed for the repository
+	// metadata file when it is read from a remote location.
+	maxMetadataFileSize = 1 << 20
 )
 
 var (
@@ -142,7 +146,7 @@ func NewManager(
 	m := &Manager{
 		cfg: cfg,
 		db:  db,
-		il:  &HelmIndexLoader{},
+		il:  NewHelmIndexLoader(cfg),
 		tg:  oci.NewTagsGetter(cfg),
 		op:  oci.NewPuller(cfg),
 		az:  az,
@@ -453,15 +457,16 @@ func (m *Manager) GetMetadata(
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		ref := fmt.Sprintf("%s:%s", strings.TrimPrefix(mdFile, hub.RepositoryOCIPrefix), artifacthubTag)
-		_, data, err = m.op.PullLayer(ctx, ref, MetadataLayerMediaType, r.AuthUser, r.AuthPass)
+		_, data, err = m.op.PullLayer(ctx, ref, MetadataLayerMediaType, r.AuthUser, r.AuthPass, maxMetadataFileSize)
 		if errors.Is(err, oci.ErrArtifactNotFound) || errors.Is(err, oci.ErrLayerNotFound) {
 			err = ErrMetadataNotFound
 		}
 	default:
-		// Remote HTTP url
+		// Remote HTTP url. A file that is too large is not hidden by trying
+		// the other extension, which would report the file as not found
 		for _, extension := range []string{".yml", ".yaml"} {
 			data, err = m.downloadMetadataFile(mdFile+extension, r.AuthUser, r.AuthPass)
-			if err == nil {
+			if err == nil || errors.Is(err, limits.ErrContentTooLarge) {
 				break
 			}
 		}
@@ -558,7 +563,7 @@ func (m *Manager) downloadMetadataFile(mdURL, username, password string) ([]byte
 	default:
 		return nil, fmt.Errorf("unexpected status code received: %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := limits.ReadBody(resp, maxMetadataFileSize)
 	if err != nil {
 		return nil, fmt.Errorf("error reading repository metadata file: %w", err)
 	}
@@ -860,6 +865,9 @@ func (m *Manager) validateURL(r *hub.Repository) error {
 		if SchemeIsHTTP(u) {
 			if _, _, err := m.il.LoadIndex(r); err != nil {
 				log.Error().Err(err).Str("url", r.URL).Msg("error loading index")
+				if errors.Is(err, limits.ErrContentTooLarge) {
+					return errors.New("the index file of the Helm repository provided exceeds the maximum size allowed")
+				}
 				return errors.New("the url provided does not point to a valid Helm repository")
 			}
 		}

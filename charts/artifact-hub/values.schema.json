@@ -983,6 +983,26 @@
                 "store"
             ]
         },
+        "limits": {
+            "title": "Limits applied to the content obtained from repositories",
+            "type": "object",
+            "properties": {
+                "helmChartArchiveSize": {
+                    "title": "Maximum Helm chart archive size",
+                    "description": "Maximum size allowed for a Helm chart archive, in bytes. Chart versions with a larger archive are not processed.",
+                    "type": "integer",
+                    "default": 20971520,
+                    "minimum": 1
+                },
+                "helmIndexSize": {
+                    "title": "Maximum Helm repository index file size",
+                    "description": "Maximum size allowed for the index file of a Helm repository, in bytes. Repositories with a larger index file are not processed.",
+                    "type": "integer",
+                    "default": 52428800,
+                    "minimum": 1
+                }
+            }
+        },
         "log": {
             "type": "object",
             "properties": {

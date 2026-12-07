@@ -1,10 +1,16 @@
 package img
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
+	"hash/crc32"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -49,6 +55,58 @@ func TestGenerateVersions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, ivGolden, iv.Data)
 	}
+}
+
+func TestGenerateVersionsImageDimensions(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name        string
+		width       uint32
+		height      uint32
+		expectedErr error
+	}{
+		{"as many pixels as the limit", 4096, 4096, nil},
+		{"more pixels than the limit", 4096, 4097, ErrTooLarge},
+		{"side as long as the limit", MaxSideLength, 1, nil},
+		{"width over the limit", MaxSideLength + 1, 1, ErrTooLarge},
+		{"height over the limit", 1, MaxSideLength + 1, ErrTooLarge},
+		{"as many pixels as the limit in a single row", MaxPixels, 1, ErrTooLarge},
+		{"as many pixels as the limit in a single column", 1, MaxPixels, ErrTooLarge},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// The image only contains the pixels of a 2x2 one, so decoding
+			// it always fails. Images that exceed the limits must be
+			// rejected before trying to decode them
+			_, err := GenerateVersions(newPNGWithDimensions(t, tc.width, tc.height))
+			require.Error(t, err)
+			if tc.expectedErr != nil {
+				assert.ErrorIs(t, err, tc.expectedErr)
+			} else {
+				assert.NotErrorIs(t, err, ErrTooLarge)
+			}
+		})
+	}
+
+	t.Run("invalid dimensions", func(t *testing.T) {
+		t.Parallel()
+
+		// A BMP image whose header declares a width and a height of zero
+		const headerSize = 54
+		header := make([]byte, headerSize)
+		copy(header, "BM")
+		binary.LittleEndian.PutUint32(header[2:], headerSize)  // File size
+		binary.LittleEndian.PutUint32(header[10:], headerSize) // Pixels offset
+		binary.LittleEndian.PutUint32(header[14:], 40)         // Info header size
+		binary.LittleEndian.PutUint16(header[26:], 1)          // Planes
+		binary.LittleEndian.PutUint16(header[28:], 24)         // Bits per pixel
+
+		_, err := GenerateVersions(header)
+		assert.ErrorIs(t, err, errInvalidDimensions)
+	})
 }
 
 func TestDownload(t *testing.T) {
@@ -116,4 +174,66 @@ func TestDownload(t *testing.T) {
 		assert.Nil(t, err)
 		hc.AssertExpectations(t)
 	})
+
+	t.Run("image as large as the limit", func(t *testing.T) {
+		t.Parallel()
+		hc := &tests.HTTPClientMock{}
+		req, _ := httpw.NewRequest("GET", imageURL, nil)
+		hc.On("Do", req).Return(&http.Response{
+			Body:       io.NopCloser(bytes.NewReader(make([]byte, MaxSize))),
+			StatusCode: http.StatusOK,
+		}, nil)
+
+		data, err := Download(ctx, hc, imageURL)
+		require.NoError(t, err)
+		assert.Len(t, data, MaxSize)
+		hc.AssertExpectations(t)
+	})
+
+	t.Run("image larger than the limit", func(t *testing.T) {
+		t.Parallel()
+		hc := &tests.HTTPClientMock{}
+		req, _ := httpw.NewRequest("GET", imageURL, nil)
+		body := bytes.NewReader(make([]byte, 2*MaxSize))
+		hc.On("Do", req).Return(&http.Response{
+			Body:       io.NopCloser(body),
+			StatusCode: http.StatusOK,
+		}, nil)
+
+		data, err := Download(ctx, hc, imageURL)
+		assert.Nil(t, data)
+		require.ErrorIs(t, err, ErrTooLarge)
+		assert.Equal(t, MaxSize-1, body.Len(), "no more than one byte over the limit should be read")
+		hc.AssertExpectations(t)
+	})
+
+	t.Run("image in data url larger than the limit", func(t *testing.T) {
+		t.Parallel()
+		hc := &tests.HTTPClientMock{}
+		dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(make([]byte, MaxSize+1))
+
+		data, err := Download(ctx, hc, dataURL)
+		assert.Nil(t, data)
+		require.ErrorIs(t, err, ErrTooLarge)
+		hc.AssertExpectations(t)
+	})
+}
+
+// newPNGWithDimensions returns a PNG image whose header declares the
+// dimensions provided, no matter how many pixels it actually contains.
+func newPNGWithDimensions(t *testing.T, width, height uint32) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 2, 2))))
+	data := buf.Bytes()
+
+	// The header chunk follows the signature (8 bytes), and it is made of
+	// its length (4), its type (4), its data (13, starting with the width
+	// and the height) and the checksum of its type and data (4)
+	const headerStart, headerEnd = 12, 29
+	binary.BigEndian.PutUint32(data[16:], width)
+	binary.BigEndian.PutUint32(data[20:], height)
+	binary.BigEndian.PutUint32(data[headerEnd:], crc32.ChecksumIEEE(data[headerStart:headerEnd]))
+	return data
 }

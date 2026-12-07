@@ -2,10 +2,12 @@ package helm
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/artifacthub/hub/internal/httpw"
 	"github.com/artifacthub/hub/internal/hub"
+	"github.com/artifacthub/hub/internal/limits"
 	"github.com/artifacthub/hub/internal/oci"
 	"github.com/artifacthub/hub/internal/pkg"
 	"github.com/artifacthub/hub/internal/repo"
@@ -378,7 +381,7 @@ func TestTrackerSource(t *testing.T) {
 		tg := &oci.TagsGetterMock{}
 		tg.On("Tags", i.Svc.Ctx, i.Repository, true).Return([]string{"1.0.0"}, nil)
 		ref := strings.TrimPrefix(i.Repository.URL, hub.RepositoryOCIPrefix) + ":1.0.0"
-		sw.Op.On("PullLayer", mock.Anything, ref, ChartContentLayerMediaType, "", "").
+		sw.Op.On("PullLayer", mock.Anything, ref, ChartContentLayerMediaType, "", "", int64(DefaultMaxChartArchiveSize)).
 			Return(ocispec.Descriptor{}, nil, oci.ErrArtifactNotFound)
 		expectedErr := "error preparing package: error loading chart (oci://registry/namespace/chart:1.0.0): artifact not found (package: chart version: 1.0.0)"
 		sw.Ec.On("Append", i.Repository.RepositoryID, expectedErr).Return()
@@ -388,6 +391,139 @@ func TestTrackerSource(t *testing.T) {
 		assert.Equal(t, map[string]*hub.Package{}, packages)
 		assert.NoError(t, err)
 		tg.AssertExpectations(t)
+		sw.AssertExpectations(t)
+	})
+
+	t.Run("error loading chart archive - too large (http)", func(t *testing.T) {
+		t.Parallel()
+
+		// Setup services and expectations
+		sw := source.NewTestsServicesWrapper()
+		sw.Svc.Cfg.Set(MaxChartArchiveSizeKey, 10)
+		i := &hub.TrackerSourceInput{
+			Repository: &hub.Repository{
+				URL: "https://repo.url",
+			},
+			Svc: sw.Svc,
+		}
+		il := &repo.HelmIndexLoaderMock{}
+		il.On("LoadIndex", i.Repository).Return(&helmrepo.IndexFile{
+			Entries: map[string]helmrepo.ChartVersions{
+				"pkg1": []*helmrepo.ChartVersion{
+					{
+						Metadata: &chart.Metadata{
+							APIVersion: "v2",
+							Name:       "pkg1",
+							Version:    "1.0.0",
+						},
+						URLs: []string{
+							"https://repo.url/pkg1-1.0.0.tgz",
+						},
+					},
+				},
+			},
+		}, "", nil)
+		f, _ := os.Open("testdata/pkg1-1.0.0.tgz")
+		req, _ := httpw.NewRequest("GET", "https://repo.url/pkg1-1.0.0.tgz", nil)
+		req.Header.Set("Accept-Encoding", "identity")
+		sw.Hc.On("Do", req).Return(&http.Response{
+			Body:       f,
+			StatusCode: http.StatusOK,
+		}, nil)
+		expectedErr := "error preparing package: error loading chart (https://repo.url/pkg1-1.0.0.tgz): error reading chart archive: content too large (limit: 10 bytes) (package: pkg1 version: 1.0.0)"
+		sw.Ec.On("Append", i.Repository.RepositoryID, expectedErr).Return()
+
+		// Run test and check expectations
+		packages, err := NewTrackerSource(i, withIndexLoader(il)).GetPackagesAvailable()
+		assert.Equal(t, map[string]*hub.Package{}, packages)
+		assert.NoError(t, err)
+		il.AssertExpectations(t)
+		sw.AssertExpectations(t)
+	})
+
+	t.Run("error loading chart archive - too large (oci)", func(t *testing.T) {
+		t.Parallel()
+
+		// Setup services and expectations
+		sw := source.NewTestsServicesWrapper()
+		sw.Svc.Cfg.Set(MaxChartArchiveSizeKey, 10)
+		i := &hub.TrackerSourceInput{
+			Repository: &hub.Repository{
+				URL: "oci://registry/namespace/chart",
+			},
+			Svc: sw.Svc,
+		}
+		tg := &oci.TagsGetterMock{}
+		tg.On("Tags", i.Svc.Ctx, i.Repository, true).Return([]string{"1.0.0"}, nil)
+		ref := strings.TrimPrefix(i.Repository.URL, hub.RepositoryOCIPrefix) + ":1.0.0"
+		sw.Op.On("PullLayer", mock.Anything, ref, ChartContentLayerMediaType, "", "", int64(10)).
+			Return(ocispec.Descriptor{}, nil, limits.ContentTooLargeError(10))
+		expectedErr := "error preparing package: error loading chart (oci://registry/namespace/chart:1.0.0): content too large (limit: 10 bytes) (package: chart version: 1.0.0)"
+		sw.Ec.On("Append", i.Repository.RepositoryID, expectedErr).Return()
+
+		// Run test and check expectations
+		packages, err := NewTrackerSource(i, withOCITagsGetter(tg)).GetPackagesAvailable()
+		assert.Equal(t, map[string]*hub.Package{}, packages)
+		assert.NoError(t, err)
+		tg.AssertExpectations(t)
+		sw.AssertExpectations(t)
+	})
+
+	t.Run("provenance file too large, package returned anyway", func(t *testing.T) {
+		t.Parallel()
+
+		// Setup services and expectations
+		sw := source.NewTestsServicesWrapper()
+		i := &hub.TrackerSourceInput{
+			Repository: &hub.Repository{
+				URL: "https://repo.url",
+			},
+			Svc: sw.Svc,
+		}
+		il := &repo.HelmIndexLoaderMock{}
+		il.On("LoadIndex", i.Repository).Return(&helmrepo.IndexFile{
+			Entries: map[string]helmrepo.ChartVersions{
+				"pkg1": []*helmrepo.ChartVersion{
+					{
+						Metadata: &chart.Metadata{
+							APIVersion: "v2",
+							Name:       "pkg1",
+							Version:    "1.0.0",
+						},
+						URLs: []string{
+							"https://repo.url/pkg1-1.0.0.tgz",
+						},
+					},
+				},
+			},
+		}, "", nil)
+		f, _ := os.Open("testdata/pkg1-1.0.0.tgz")
+		reqChart, _ := httpw.NewRequest("GET", "https://repo.url/pkg1-1.0.0.tgz", nil)
+		reqChart.Header.Set("Accept-Encoding", "identity")
+		sw.Hc.On("Do", reqChart).Return(&http.Response{
+			Body:       f,
+			StatusCode: http.StatusOK,
+		}, nil)
+		reqProv, _ := httpw.NewRequest("GET", "https://repo.url/pkg1-1.0.0.tgz.prov", nil)
+		sw.Hc.On("Do", reqProv).Return(&http.Response{
+			Body:       io.NopCloser(bytes.NewReader(make([]byte, maxProvenanceFileSize+1))),
+			StatusCode: http.StatusOK,
+		}, nil)
+		sw.Is.On("DownloadAndSaveImage", sw.Svc.Ctx, logoImageURL).Return("logoImageID", nil)
+		expectedErr := "error checking provenance file: error reading provenance file: content too large (limit: 1048576 bytes) (package: pkg1 version: 1.0.0)"
+		sw.Ec.On("Append", i.Repository.RepositoryID, expectedErr).Return()
+
+		// Run test and check expectations
+		p := source.ClonePackage(basePkg)
+		p.Repository = i.Repository
+		p.LogoURL = logoImageURL
+		p.LogoImageID = "logoImageID"
+		packages, err := NewTrackerSource(i, withIndexLoader(il)).GetPackagesAvailable()
+		assert.Equal(t, map[string]*hub.Package{
+			pkg.BuildKey(p): p,
+		}, packages)
+		assert.NoError(t, err)
+		il.AssertExpectations(t)
 		sw.AssertExpectations(t)
 	})
 
@@ -521,9 +657,9 @@ func TestTrackerSource(t *testing.T) {
 		tg.On("Tags", i.Svc.Ctx, i.Repository, true).Return([]string{"1.0.0"}, nil)
 		sw.Sc.On("HasCosignSignature", i.Svc.Ctx, ref, "", "").Return(true, nil)
 		data, _ := os.ReadFile("testdata/pkg1-1.0.0.tgz")
-		sw.Op.On("PullLayer", mock.Anything, ref, ChartContentLayerMediaType, "", "").
+		sw.Op.On("PullLayer", mock.Anything, ref, ChartContentLayerMediaType, "", "", int64(DefaultMaxChartArchiveSize)).
 			Return(ocispec.Descriptor{}, data, nil)
-		sw.Op.On("PullLayer", mock.Anything, ref, ChartProvenanceLayerMediaType, "", "").
+		sw.Op.On("PullLayer", mock.Anything, ref, ChartProvenanceLayerMediaType, "", "", int64(maxProvenanceFileSize)).
 			Return(ocispec.Descriptor{}, nil, oci.ErrLayerNotFound)
 		sw.Is.On("DownloadAndSaveImage", sw.Svc.Ctx, logoImageURL).Return("logoImageID", nil)
 
@@ -544,6 +680,52 @@ func TestTrackerSource(t *testing.T) {
 		sw.AssertExpectations(t)
 	})
 
+}
+
+func TestLoadChartArchiveSizeWarning(t *testing.T) {
+	t.Parallel()
+
+	archive, err := os.ReadFile("testdata/pkg1-1.0.0.tgz")
+	require.NoError(t, err)
+	u, _ := url.Parse("https://repo.url/pkg1-1.0.0.tgz")
+
+	testCases := []struct {
+		name       string
+		maxSize    int64
+		withLogger bool
+		warned     bool
+	}{
+		{"archive over half of the limit", int64(2*len(archive)) - 1, true, true},
+		{"archive at half of the limit", int64(2 * len(archive)), true, false},
+		{"no logger provided", int64(2*len(archive)) - 1, false, false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			hc := &tests.HTTPClientMock{}
+			hc.On("Do", mock.Anything).Return(&http.Response{
+				Body:       io.NopCloser(bytes.NewReader(archive)),
+				StatusCode: http.StatusOK,
+			}, nil)
+			var logs bytes.Buffer
+			opts := &LoadChartArchiveOptions{Hc: hc, MaxSize: tc.maxSize}
+			if tc.withLogger {
+				logger := zerolog.New(&logs)
+				opts.Logger = &logger
+			}
+
+			chrt, err := LoadChartArchive(context.Background(), u, opts)
+			require.NoError(t, err)
+			assert.Equal(t, "pkg1", chrt.Metadata.Name)
+			if tc.warned {
+				assert.Contains(t, logs.String(), "chart archive size is over half of the limit")
+				assert.Contains(t, logs.String(), u.String())
+			} else {
+				assert.Empty(t, logs.String())
+			}
+		})
+	}
 }
 
 func TestTrackerSourceIgnoredPackages(t *testing.T) {

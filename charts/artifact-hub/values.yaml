@@ -29,6 +29,14 @@ fullnameOverride: ""
 # user-controlled, are not restricted and can use those proxies.
 restrictedHTTPClient: false
 
+# Limits applied to the content obtained from repositories
+limits:
+  # Maximum size allowed for the index file of a Helm repository, in bytes. Repositories with a larger index file are
+  # not processed.
+  helmIndexSize: 52428800
+  # Maximum size allowed for a Helm chart archive, in bytes. Chart versions with a larger archive are not processed.
+  helmChartArchiveSize: 20971520
+
 # Logging configuration
 log:
   # Log level

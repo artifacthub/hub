@@ -1,6 +1,7 @@
 package static
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -134,6 +135,55 @@ func TestSaveImage(t *testing.T) {
 		defer resp.Body.Close()
 
 		assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+		hw.is.AssertExpectations(t)
+	})
+
+	t.Run("image larger than the limit", func(t *testing.T) {
+		t.Parallel()
+		w := httptest.NewRecorder()
+		r, _ := http.NewRequest("POST", "/", bytes.NewReader(make([]byte, img.MaxSize+1)))
+
+		hw := newHandlersWrapper()
+		hw.h.SaveImage(w, r)
+		resp := w.Result()
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+
+		assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+		assert.JSONEq(t, fmt.Sprintf(`{"message": %q}`, img.ErrTooLarge.Error()), string(data))
+		hw.is.AssertExpectations(t)
+	})
+
+	t.Run("image as large as the limit", func(t *testing.T) {
+		t.Parallel()
+		w := httptest.NewRecorder()
+		imageData := make([]byte, img.MaxSize)
+		r, _ := http.NewRequest("POST", "/", bytes.NewReader(imageData))
+
+		hw := newHandlersWrapper()
+		hw.is.On("SaveImage", r.Context(), imageData).Return("imageID", nil)
+		hw.h.SaveImage(w, r)
+		resp := w.Result()
+		defer resp.Body.Close()
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		hw.is.AssertExpectations(t)
+	})
+
+	t.Run("image rejected by the image store for being too large", func(t *testing.T) {
+		t.Parallel()
+		w := httptest.NewRecorder()
+		r, _ := http.NewRequest("POST", "/", strings.NewReader("imageData"))
+
+		hw := newHandlersWrapper()
+		hw.is.On("SaveImage", r.Context(), []byte("imageData")).Return("", img.ErrTooLarge)
+		hw.h.SaveImage(w, r)
+		resp := w.Result()
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		assert.JSONEq(t, fmt.Sprintf(`{"message": %q}`, img.ErrTooLarge.Error()), string(data))
 		hw.is.AssertExpectations(t)
 	})
 

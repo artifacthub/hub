@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -20,12 +19,15 @@ import (
 	"github.com/artifacthub/hub/internal/httpw"
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/license"
+	"github.com/artifacthub/hub/internal/limits"
 	"github.com/artifacthub/hub/internal/oci"
 	"github.com/artifacthub/hub/internal/pkg"
 	"github.com/artifacthub/hub/internal/repo"
 	"github.com/artifacthub/hub/internal/tracker/source"
 	"github.com/artifacthub/hub/internal/util"
 	"github.com/hashicorp/go-multierror"
+	"github.com/rs/zerolog"
+	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
@@ -67,6 +69,18 @@ const (
 
 	// Provisioning file signature
 	prov = "prov"
+
+	// DefaultMaxChartArchiveSize is the maximum size allowed for a chart
+	// archive when no other value has been configured.
+	DefaultMaxChartArchiveSize = 20 << 20
+
+	// MaxChartArchiveSizeKey is the configuration key of the maximum size
+	// allowed for a chart archive.
+	MaxChartArchiveSizeKey = "limits.helmChartArchiveSize"
+
+	// maxProvenanceFileSize is the maximum size allowed for the provenance
+	// file of a chart.
+	maxProvenanceFileSize = 1 << 20
 )
 
 var (
@@ -97,19 +111,23 @@ var (
 
 // TrackerSource is a hub.TrackerSource implementation for Helm repositories.
 type TrackerSource struct {
-	i  *hub.TrackerSourceInput
-	il hub.HelmIndexLoader
-	tg hub.OCITagsGetter
+	i                   *hub.TrackerSourceInput
+	il                  hub.HelmIndexLoader
+	tg                  hub.OCITagsGetter
+	maxChartArchiveSize int64
 }
 
 // NewTrackerSource creates a new TrackerSource instance.
 func NewTrackerSource(i *hub.TrackerSourceInput, opts ...func(s *TrackerSource)) *TrackerSource {
-	s := &TrackerSource{i: i}
+	s := &TrackerSource{
+		i:                   i,
+		maxChartArchiveSize: MaxChartArchiveSize(i.Svc.Cfg),
+	}
 	for _, o := range opts {
 		o(s)
 	}
 	if s.il == nil {
-		s.il = &repo.HelmIndexLoader{}
+		s.il = repo.NewHelmIndexLoader(i.Svc.Cfg)
 	}
 	if s.tg == nil {
 		s.tg = oci.NewTagsGetter(i.Svc.Cfg)
@@ -283,6 +301,8 @@ func (s *TrackerSource) preparePackage(chartVersion *helmrepo.ChartVersion) (*hu
 				AuthPass: s.i.Repository.AuthPass,
 				AuthUser: s.i.Repository.AuthUser,
 				Hc:       s.i.Svc.Hc,
+				Logger:   &s.i.Svc.Logger,
+				MaxSize:  s.maxChartArchiveSize,
 				Op:       s.i.Svc.Op,
 			},
 		)
@@ -370,7 +390,7 @@ func (s *TrackerSource) chartHasProvenanceFile(chartURL *url.URL) (bool, error) 
 		if resp.StatusCode != http.StatusOK {
 			return false, nil
 		}
-		data, err = io.ReadAll(resp.Body)
+		data, err = limits.ReadBody(resp, maxProvenanceFileSize)
 		if err != nil {
 			return false, fmt.Errorf("error reading provenance file: %w", err)
 		}
@@ -382,6 +402,7 @@ func (s *TrackerSource) chartHasProvenanceFile(chartURL *url.URL) (bool, error) 
 			ChartProvenanceLayerMediaType,
 			s.i.Repository.AuthUser,
 			s.i.Repository.AuthPass,
+			maxProvenanceFileSize,
 		)
 		if err != nil {
 			if errors.Is(err, oci.ErrLayerNotFound) {
@@ -416,13 +437,25 @@ type LoadChartArchiveOptions struct {
 	AuthPass string
 	AuthUser string
 	Hc       hub.HTTPClient
+	Logger   *zerolog.Logger
+	MaxSize  int64
 	Op       hub.OCIPuller
 }
 
+// MaxChartArchiveSize returns the maximum size allowed for a chart archive in
+// the configuration provided.
+func MaxChartArchiveSize(cfg *viper.Viper) int64 {
+	return limits.Get(cfg, MaxChartArchiveSizeKey, DefaultMaxChartArchiveSize)
+}
+
 // LoadChartArchive loads a chart from a remote archive located at the url
-// provided.
+// provided. The archive is not loaded when it is larger than the maximum size
+// set in the options, which is DefaultMaxChartArchiveSize when not provided.
+// When a logger is provided, a warning is logged when the size of the archive
+// is close to that limit.
 func LoadChartArchive(ctx context.Context, u *url.URL, o *LoadChartArchiveOptions) (*chart.Chart, error) {
-	var r io.Reader
+	var data []byte
+	maxSize := limits.OrDefault(o.MaxSize, DefaultMaxChartArchiveSize)
 
 	switch u.Scheme {
 	case "http", "https":
@@ -452,17 +485,21 @@ func LoadChartArchive(ctx context.Context, u *url.URL, o *LoadChartArchiveOption
 		default:
 			return nil, fmt.Errorf("unexpected status code received: %d", resp.StatusCode)
 		}
-		r = resp.Body
+		data, err = limits.ReadBody(resp, maxSize)
+		if err != nil {
+			return nil, fmt.Errorf("error reading chart archive: %w", err)
+		}
 	case "oci":
 		op := o.Op
 		if op == nil {
 			op = oci.NewPuller(nil)
 		}
 		ref := strings.TrimPrefix(u.String(), hub.RepositoryOCIPrefix)
-		_, data, err := op.PullLayer(ctx, ref, ChartContentLayerMediaType, o.AuthUser, o.AuthPass)
+		var err error
+		_, data, err = op.PullLayer(ctx, ref, ChartContentLayerMediaType, o.AuthUser, o.AuthPass, maxSize)
 		if err != nil {
 			if errors.Is(err, oci.ErrLayerNotFound) {
-				_, data, err = op.PullLayer(ctx, ref, legacyChartContentLayerMediaType, o.AuthUser, o.AuthPass)
+				_, data, err = op.PullLayer(ctx, ref, legacyChartContentLayerMediaType, o.AuthUser, o.AuthPass, maxSize)
 				if err != nil {
 					return nil, err
 				}
@@ -470,13 +507,19 @@ func LoadChartArchive(ctx context.Context, u *url.URL, o *LoadChartArchiveOption
 				return nil, err
 			}
 		}
-		r = bytes.NewReader(data)
 	default:
 		return nil, repo.ErrSchemeNotSupported
 	}
+	if o.Logger != nil && limits.Near(len(data), maxSize) {
+		o.Logger.Warn().
+			Str("url", u.Redacted()).
+			Int("size", len(data)).
+			Int64("limit", maxSize).
+			Msg("chart archive size is over half of the limit")
+	}
 
-	// Load chart from reader previously set up
-	chrt, err := loader.LoadArchive(r)
+	// Load chart from the archive downloaded
+	chrt, err := loader.LoadArchive(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}

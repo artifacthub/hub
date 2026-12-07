@@ -10,6 +10,8 @@ import InputFileField from './InputFileField';
 vi.mock('../../api');
 vi.mock('../../utils/alertDispatcher');
 
+const MAX_IMAGE_SIZE = 2 * 1024 * 1024;
+
 const onImageChangeMock = jest.fn();
 const onAuthErrorMock = jest.fn();
 
@@ -85,6 +87,25 @@ describe('InputFileField', () => {
     });
   });
 
+  it('displays the reason when the image is rejected', async () => {
+    vi.mocked(API).saveImage.mockRejectedValue({ kind: ErrorKind.Other, message: 'image too large' });
+    render(<InputFileField {...defaultProps} />);
+    const input = screen.getByLabelText('message');
+    const file = new File(['(image)'], 'testImage.png', { type: 'image/png' });
+    await userEvent.upload(input, file);
+
+    const saveBtn = await screen.findByRole('button', { name: 'Save original' });
+    await userEvent.click(saveBtn);
+
+    await waitFor(() => expect(API.saveImage).toHaveBeenCalledTimes(1));
+
+    expect(alertDispatcher.postAlert).toHaveBeenCalledTimes(1);
+    expect(alertDispatcher.postAlert).toHaveBeenCalledWith({
+      type: 'danger',
+      message: 'An error occurred saving the image: image too large',
+    });
+  });
+
   it('calls onAuthError when UnauthorizedError is returned', async () => {
     vi.mocked(API).saveImage.mockRejectedValue({
       kind: ErrorKind.Unauthorized,
@@ -102,6 +123,69 @@ describe('InputFileField', () => {
     await waitFor(() => expect(API.saveImage).toHaveBeenCalledTimes(1));
 
     expect(onAuthErrorMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves svg images without cropping them', async () => {
+    vi.mocked(API).saveImage.mockResolvedValue({ imageId: '16782' });
+    render(<InputFileField {...defaultProps} />);
+    const input = screen.getByLabelText('message');
+    const file = new File(['<svg xmlns="http://www.w3.org/2000/svg"></svg>'], 'logo.svg', { type: 'image/svg+xml' });
+    await userEvent.upload(input, file);
+
+    await waitFor(() => expect(API.saveImage).toHaveBeenCalledTimes(1));
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onImageChangeMock).toHaveBeenCalledWith('16782');
+  });
+
+  it('does not save svg images larger than the size allowed', async () => {
+    render(<InputFileField {...defaultProps} />);
+    const input = screen.getByLabelText('message');
+    const file = new File([new Uint8Array(MAX_IMAGE_SIZE + 1)], 'logo.svg', { type: 'image/svg+xml' });
+    await userEvent.upload(input, file);
+
+    await waitFor(() => expect(alertDispatcher.postAlert).toHaveBeenCalledTimes(1));
+
+    expect(alertDispatcher.postAlert).toHaveBeenCalledWith({
+      type: 'danger',
+      message: 'Sorry, images larger than 2MB are not accepted',
+    });
+    expect(API.saveImage).not.toHaveBeenCalled();
+  });
+
+  it('saves the original image when it is as large as the size allowed', async () => {
+    vi.mocked(API).saveImage.mockResolvedValue({ imageId: '16782' });
+    render(<InputFileField {...defaultProps} />);
+    const input = screen.getByLabelText('message');
+    const file = new File([new Uint8Array(MAX_IMAGE_SIZE)], 'testImage.png', { type: 'image/png' });
+    await userEvent.upload(input, file);
+
+    const saveBtn = await screen.findByRole('button', { name: 'Save original' });
+    await userEvent.click(saveBtn);
+
+    await waitFor(() => expect(API.saveImage).toHaveBeenCalledTimes(1));
+
+    expect(alertDispatcher.postAlert).not.toHaveBeenCalled();
+  });
+
+  it('does not save the original image when it is larger than the size allowed', async () => {
+    render(<InputFileField {...defaultProps} />);
+    const input = screen.getByLabelText('message');
+    const file = new File([new Uint8Array(MAX_IMAGE_SIZE + 1)], 'testImage.png', { type: 'image/png' });
+    await userEvent.upload(input, file);
+
+    const saveBtn = await screen.findByRole('button', { name: 'Save original' });
+    await userEvent.click(saveBtn);
+
+    // The dialog stays open so that the image can be cropped instead
+    expect(alertDispatcher.postAlert).toHaveBeenCalledTimes(1);
+    expect(alertDispatcher.postAlert).toHaveBeenCalledWith({
+      type: 'danger',
+      message: 'The original image is larger than 2MB, please crop it instead.',
+    });
+    expect(API.saveImage).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toHaveClass('d-block');
+    expect(screen.getByRole('button', { name: 'Save original' })).toBeEnabled();
   });
 
   it('calls alertDispatcher when file is not an image', async () => {

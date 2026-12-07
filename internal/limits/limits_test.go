@@ -1,0 +1,207 @@
+package limits
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"math"
+	"net/http"
+	"testing"
+
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestReadAll(t *testing.T) {
+	t.Parallel()
+
+	t.Run("content within the limit", func(t *testing.T) {
+		t.Parallel()
+
+		testCases := []struct {
+			name    string
+			content []byte
+		}{
+			{"empty", []byte{}},
+			{"smaller than the limit", []byte("data")},
+			{"as large as the limit", bytes.Repeat([]byte("a"), 10)},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				data, err := ReadAll(bytes.NewReader(tc.content), 10)
+				require.NoError(t, err)
+				assert.Equal(t, tc.content, data)
+			})
+		}
+	})
+
+	t.Run("content larger than the limit", func(t *testing.T) {
+		t.Parallel()
+
+		r := bytes.NewReader(bytes.Repeat([]byte("a"), 100))
+		data, err := ReadAll(r, 10)
+		require.ErrorIs(t, err, ErrContentTooLarge)
+		assert.Contains(t, err.Error(), "limit: 10 bytes")
+		assert.Nil(t, data)
+		assert.Equal(t, 89, r.Len(), "no more than one byte over the limit should be read")
+	})
+
+	t.Run("largest limit", func(t *testing.T) {
+		t.Parallel()
+
+		data, err := ReadAll(bytes.NewReader([]byte("data")), math.MaxInt64)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("data"), data)
+	})
+
+	t.Run("error reading content", func(t *testing.T) {
+		t.Parallel()
+
+		errRead := errors.New("read error")
+		data, err := ReadAll(io.MultiReader(bytes.NewReader([]byte("data")), errReader{errRead}), 10)
+		require.ErrorIs(t, err, errRead)
+		assert.Nil(t, data)
+	})
+}
+
+func TestReadBody(t *testing.T) {
+	t.Parallel()
+
+	t.Run("body within the limit", func(t *testing.T) {
+		t.Parallel()
+
+		testCases := []struct {
+			name          string
+			contentLength int64
+		}{
+			{"length declared", 4},
+			{"length unknown", -1},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				data, err := ReadBody(&http.Response{
+					Body:          io.NopCloser(bytes.NewReader([]byte("data"))),
+					ContentLength: tc.contentLength,
+				}, 4)
+				require.NoError(t, err)
+				assert.Equal(t, []byte("data"), data)
+			})
+		}
+	})
+
+	t.Run("length declared over the limit", func(t *testing.T) {
+		t.Parallel()
+
+		body := bytes.NewReader([]byte("data"))
+		data, err := ReadBody(&http.Response{
+			Body:          io.NopCloser(body),
+			ContentLength: 5,
+		}, 4)
+		require.ErrorIs(t, err, ErrContentTooLarge)
+		assert.Nil(t, data)
+		assert.Equal(t, 4, body.Len(), "the body should not be read")
+	})
+
+	t.Run("body over the limit with a length unknown or understated", func(t *testing.T) {
+		t.Parallel()
+
+		for _, contentLength := range []int64{-1, 0, 2} {
+			data, err := ReadBody(&http.Response{
+				Body:          io.NopCloser(bytes.NewReader([]byte("more data"))),
+				ContentLength: contentLength,
+			}, 4)
+			require.ErrorIs(t, err, ErrContentTooLarge)
+			assert.Nil(t, data)
+		}
+	})
+}
+
+func TestGet(t *testing.T) {
+	t.Parallel()
+
+	const key = "limits.test"
+	const defaultLimit = int64(100)
+
+	testCases := []struct {
+		name     string
+		cfg      func() *viper.Viper
+		expected int64
+	}{
+		{
+			name:     "no configuration",
+			cfg:      func() *viper.Viper { return nil },
+			expected: defaultLimit,
+		},
+		{
+			name:     "limit not set",
+			cfg:      viper.New,
+			expected: defaultLimit,
+		},
+		{
+			name: "limit set",
+			cfg: func() *viper.Viper {
+				cfg := viper.New()
+				cfg.Set(key, 5)
+				return cfg
+			},
+			expected: 5,
+		},
+		{
+			name: "limit set to zero",
+			cfg: func() *viper.Viper {
+				cfg := viper.New()
+				cfg.Set(key, 0)
+				return cfg
+			},
+			expected: defaultLimit,
+		},
+		{
+			name: "limit set to a negative value",
+			cfg: func() *viper.Viper {
+				cfg := viper.New()
+				cfg.Set(key, -1)
+				return cfg
+			},
+			expected: defaultLimit,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.expected, Get(tc.cfg(), key, defaultLimit))
+		})
+	}
+}
+
+func TestNear(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, Near(0, 10))
+	assert.False(t, Near(5, 10))
+	assert.True(t, Near(6, 10))
+	assert.True(t, Near(10, 10))
+}
+
+// errReader is a reader that always fails with the error provided.
+type errReader struct {
+	err error
+}
+
+// Read implements the io.Reader interface.
+func (r errReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+func TestOrDefault(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, int64(5), OrDefault(5, 100))
+	assert.Equal(t, int64(100), OrDefault(0, 100))
+	assert.Equal(t, int64(100), OrDefault(-1, 100))
+}

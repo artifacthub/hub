@@ -702,6 +702,8 @@ func (h *Handlers) getChartArchive(ctx context.Context, packageID, version strin
 		username = repo.AuthUser
 		password = repo.AuthPass
 	}
+	// No logger is provided: archives close to the size limit are reported by
+	// the tracker, and here anyone could trigger that warning repeatedly
 	u, _ := url.Parse(p.ContentURL)
 	chrt, err := helm.LoadChartArchive(
 		ctx,
@@ -710,6 +712,7 @@ func (h *Handlers) getChartArchive(ctx context.Context, packageID, version strin
 			AuthPass: password,
 			AuthUser: username,
 			Hc:       h.hc,
+			MaxSize:  helm.MaxChartArchiveSize(h.cfg),
 			Op:       h.op,
 		},
 	)
