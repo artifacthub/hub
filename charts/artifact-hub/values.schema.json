@@ -133,20 +133,17 @@
                         "resources": {
                             "title": "DB migrator pod resource requirements",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.ResourceRequirements"
+                            "default": {}
                         },
                         "securityContext": {
                             "title": "DB migrator pod security context",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                            "default": {}
                         },
                         "containerSecurityContext": {
                             "title": "DB migrator container security context",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                            "default": {}
                         },
                         "ttlSecondsAfterFinished": {
                             "title": "Lifetime after finished execution",
@@ -382,14 +379,12 @@
                                         "resources": {
                                             "title": "Check DB migrator pod resource requirements",
                                             "type": "object",
-                                            "default": {},
-                                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.ResourceRequirements"
+                                            "default": {}
                                         },
                                         "securityContext": {
                                             "title": "Check DB migrator pod security context",
                                             "type": "object",
-                                            "default": {},
-                                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                                            "default": {}
                                         }
                                     }
                                 },
@@ -403,14 +398,12 @@
                                         "resources": {
                                             "title": "Check DB readiness pod resource requirements",
                                             "type": "object",
-                                            "default": {},
-                                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.ResourceRequirements"
+                                            "default": {}
                                         },
                                         "securityContext": {
                                             "title": "Check DB readiness pod security context",
                                             "type": "object",
-                                            "default": {},
-                                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                                            "default": {}
                                         }
                                     }
                                 }
@@ -418,8 +411,7 @@
                         },
                         "livenessProbe": {
                             "title": "Hub pod liveness probe",
-                            "type": "object",
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.Probe"
+                            "type": "object"
                         },
                         "nodeSelector": {
                             "title": "Hub pod node selector",
@@ -430,15 +422,13 @@
                             "title": "Hub pod readiness gates",
                             "type": "array",
                             "items": {
-                                "type": "object",
-                                "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.PodReadinessGate"
+                                "type": "object"
                             },
                             "default": []
                         },
                         "readinessProbe": {
                             "title": "Hub pod readiness probe",
-                            "type": "object",
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.Probe"
+                            "type": "object"
                         },
                         "replicaCount": {
                             "title": "Number of Hub replicas",
@@ -448,20 +438,17 @@
                         "resources": {
                             "title": "Hub pod resource requirements",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.ResourceRequirements"
+                            "default": {}
                         },
                         "securityContext": {
                             "title": "Hub pod security context",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                            "default": {}
                         },
                         "containerSecurityContext": {
                             "title": "Hub container security context",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                            "default": {}
                         }
                     },
                     "required": [
@@ -502,8 +489,7 @@
                             "title": "Hub ingress rules",
                             "type": "array",
                             "items": {
-                                "type": "object",
-                                "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.networking.v1.IngressRule"
+                                "type": "object"
                             },
                             "default": []
                         },
@@ -511,8 +497,7 @@
                             "title": "Hub ingress tls",
                             "type": "array",
                             "items": {
-                                "type": "object",
-                                "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.networking.v1.IngressTLS"
+                                "type": "object"
                             },
                             "default": []
                         }
@@ -1137,20 +1122,17 @@
                         "resources": {
                             "title": "Scanner pod resource requirements",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.ResourceRequirements"
+                            "default": {}
                         },
                         "securityContext": {
                             "title": "Scanner pod security context",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                            "default": {}
                         },
                         "containerSecurityContext": {
                             "title": "Scanner container security context",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                            "default": {}
                         },
                         "serviceAccountName": {
                             "title": "Service account name",
@@ -1296,20 +1278,17 @@
                         "resources": {
                             "title": "Tracker pod resource requirements",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.ResourceRequirements"
+                            "default": {}
                         },
                         "securityContext": {
                             "title": "Tracker pod security context",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                            "default": {}
                         },
                         "containerSecurityContext": {
-                            "title": "Scanner container security context",
+                            "title": "Tracker container security context",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                            "default": {}
                         },
                         "serviceAccountName": {
                             "title": "Service account name",
@@ -1400,8 +1379,7 @@
                         },
                         "livenessProbe": {
                             "title": "Trivy pod liveness probe",
-                            "type": "object",
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.Probe"
+                            "type": "object"
                         },
                         "nodeSelector": {
                             "title": "Trivy pod node selector",
@@ -1410,20 +1388,17 @@
                         },
                         "readinessProbe": {
                             "title": "Trivy pod readiness probe",
-                            "type": "object",
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.Probe"
+                            "type": "object"
                         },
                         "resources": {
                             "title": "Trivy pod resource requirements",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.ResourceRequirements"
+                            "default": {}
                         },
                         "securityContext": {
                             "title": "Trivy pod security context",
                             "type": "object",
-                            "default": {},
-                            "$ref": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.19.0/_definitions.json#/definitions/io.k8s.api.core.v1.SecurityContext"
+                            "default": {}
                         }
                     },
                     "required": [
