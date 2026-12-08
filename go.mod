@@ -10,6 +10,7 @@ require (
 	github.com/domodwyer/mailyak v3.1.1+incompatible
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-enry/go-license-detector/v4 v4.3.1
+	github.com/go-git/go-billy/v5 v5.9.2
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/google/go-containerregistry v0.22.1
 	github.com/google/go-github v17.0.0+incompatible
@@ -143,7 +144,6 @@ require (
 	github.com/gaganhr94/docker-credential-acr v1.0.3 // indirect
 	github.com/go-errors/errors v1.5.1 // indirect
 	github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376 // indirect
-	github.com/go-git/go-billy/v5 v5.9.2 // indirect
 	github.com/go-gorp/gorp/v3 v3.1.0 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.7 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect

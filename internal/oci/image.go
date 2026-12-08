@@ -75,11 +75,7 @@ func (t *RateLimitTracker) Limited() bool {
 
 // observe records the response received for the request provided.
 func (t *RateLimitTracker) observe(req *http.Request, resp *http.Response) {
-	origin := req
-	for origin.Response != nil && origin.Response.Request != nil {
-		origin = origin.Response.Request
-	}
-	if origin.URL.Host != t.registry {
+	if originRequest(req).URL.Host != t.registry {
 		return
 	}
 
@@ -105,7 +101,7 @@ func GetDescriptor(
 ) (*ggcrremote.Descriptor, error) {
 	options := append(
 		PrepareRemoteOptions(ctx, cfg, ref, "", ""),
-		ggcrremote.WithTransport(&registryTransport{next: ggcrremote.DefaultTransport, rateLimits: rateLimits}),
+		ggcrremote.WithTransport(newRegistryTransport(rateLimits, 0)),
 	)
 	return ggcrremote.Get(ref, options...)
 }

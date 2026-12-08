@@ -36,6 +36,11 @@ limits:
   helmIndexSize: 52428800
   # Maximum size allowed for a Helm chart archive, in bytes. Chart versions with a larger archive are not processed.
   helmChartArchiveSize: 20971520
+  # Maximum size allowed for a git repository, in bytes. It applies to the data received when cloning it, to the sum of
+  # the sizes of the objects it contains and to the sum of the sizes of its files. Repositories that exceed it are not
+  # processed. While a repository is being cloned, it can take up to about three times this size in the temporary
+  # directory.
+  gitRepositorySize: 8589934592
 
 # Logging configuration
 log:
@@ -376,6 +381,8 @@ scanner:
   concurrency: 3
   # Maximum size allowed for the images to scan, in bytes. It applies to the sum of the sizes of their compressed layers
   maxImageSize: 4294967296
+  # Maximum size allowed for the report generated for an image, in bytes. Images with a larger report are not scanned
+  maxReportSize: 52428800
   # Temporary directory path, used to store the images being scanned. It'll be mounted as ephemeral volume (emptyDir)
   tmpDir: "/tmp/scanner"
   # Size limit of the temporary directory volume. Defaults to concurrency x (maxImageSize + 3GiB), plus 1GiB. Each scan

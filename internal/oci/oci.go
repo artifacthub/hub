@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -65,6 +66,25 @@ const (
 	// maxRedirects is the maximum number of redirects allowed per request. The
 	// registry client replaces the limit set by default in the http client.
 	maxRedirects = 10
+
+	// maxTagLength is the maximum length of a tag, as defined in the OCI
+	// distribution specification.
+	maxTagLength = 128
+
+	// maxTags is the maximum number of tags accepted when listing the tags of
+	// a repository.
+	maxTags = 10000
+
+	// maxTagsPages is the maximum number of pages requested when listing the
+	// tags of a repository, as registries decide how many tags each page has.
+	maxTagsPages = 1000
+
+	// maxTagsPageSize is the maximum size allowed for each of the pages
+	// received when listing the tags of a repository. It is larger than the
+	// tags allowed would need, as some registries include more information in
+	// them, but not much larger: a page is processed before its tags can be
+	// counted.
+	maxTagsPageSize = 8 << 20
 )
 
 var (
@@ -80,9 +100,18 @@ var (
 	// OCI artifact provided.
 	ErrLayerNotFound = errors.New("layer not found")
 
+	// ErrTooManyTags indicates that a repository has more tags than the ones
+	// that can be listed.
+	ErrTooManyTags = errors.New("too many tags")
+
 	// dockerHubRE is a regexp used to check if the registry used is the Docker
 	// Hub.
 	dockerHubRE = regexp.MustCompile(`^(.*\.)?docker\.io$`)
+
+	// metadataPathRE is a regexp used to identify the requests made to a
+	// registry to get manifests, indexes, lists of tags and referrers, based on
+	// their path. Blobs are requested using a different path.
+	metadataPathRE = regexp.MustCompile(`^/v2/.+/((manifests|referrers)/[^/]+|tags/list)$`)
 )
 
 // registryRepository abstracts the authenticated remote repository operations
@@ -296,7 +325,7 @@ func (tg *TagsGetter) Tags(
 		return nil, err
 	}
 	options := PrepareRemoteOptions(ctx, tg.cfg, ref, r.AuthUser, r.AuthPass)
-	tags, err := ggcrremote.List(ref.Context(), options...)
+	tags, err := listTags(ctx, ref.Context(), options)
 	if err != nil {
 		return nil, err
 	}
@@ -323,9 +352,51 @@ func (tg *TagsGetter) Tags(
 	return tags, nil
 }
 
+// listTags returns the tags of the repository provided. Tags are requested page
+// by page, and the registry decides how many tags there are, how long they are
+// and how they are split in pages, so all of that is limited.
+func listTags(ctx context.Context, repo name.Repository, options []ggcrremote.Option) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// The registry also decides the url of each page, so the size of all the
+	// responses is limited, no matter what they look like
+	options = append(slices.Clip(options), ggcrremote.WithTransport(newRegistryTransport(nil, maxTagsPageSize)))
+	puller, err := ggcrremote.NewPuller(options...)
+	if err != nil {
+		return nil, err
+	}
+	lister, err := puller.Lister(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	tags := []string{}
+	for pages := 0; lister.HasNext(); pages++ {
+		if pages == maxTagsPages {
+			return nil, fmt.Errorf("%w: too many pages (limit: %d)", ErrTooManyTags, maxTagsPages)
+		}
+		page, err := lister.Next(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(page.Tags) > maxTags-len(tags) {
+			return nil, fmt.Errorf("%w (limit: %d)", ErrTooManyTags, maxTags)
+		}
+		for _, tag := range page.Tags {
+			if len(tag) > maxTagLength {
+				return nil, fmt.Errorf("invalid tag: longer than %d characters", maxTagLength)
+			}
+		}
+		tags = append(tags, page.Tags...)
+	}
+	return tags, nil
+}
+
 // PrepareRemoteOptions prepares some options used to interact with a remote
 // registry. Callers must not override the transport, as that would remove the
-// protections in registryTransport.
+// protections in registryTransport, unless they replace it with another one
+// created with newRegistryTransport.
 func PrepareRemoteOptions(
 	ctx context.Context,
 	cfg *viper.Viper,
@@ -335,7 +406,7 @@ func PrepareRemoteOptions(
 ) []ggcrremote.Option {
 	// Setup remote options
 	options := []ggcrremote.Option{
-		ggcrremote.WithTransport(&registryTransport{next: ggcrremote.DefaultTransport}),
+		ggcrremote.WithTransport(newRegistryTransport(nil, 0)),
 		ggcrremote.WithUserAgent(httpw.UserAgent),
 	}
 	if ctx != nil {
@@ -355,11 +426,30 @@ func PrepareRemoteOptions(
 }
 
 // registryTransport is the round tripper used by the go-containerregistry
-// clients, which limits the redirects of a request and makes sure digests come
-// from the content received.
+// clients, which limits the redirects of a request, makes sure digests come
+// from the content received, and limits the size of the manifests, indexes and
+// lists of tags and referrers received, as those clients keep them in memory.
 type registryTransport struct {
 	next       http.RoundTripper
 	rateLimits *RateLimitTracker
+
+	// maxResponseSize is the maximum size allowed for the response to any
+	// request. When it is not set, only the responses to the requests for
+	// manifests, indexes and lists of tags and referrers are limited (to
+	// maxManifestSize), as the rest can be layers of any size.
+	maxResponseSize int64
+}
+
+// newRegistryTransport creates a new registryTransport instance that sends the
+// requests using the default transport of the registry client, so that any
+// restrictions applied to it are enforced. Both the tracker of rate limits and
+// the maximum size of the responses are optional.
+func newRegistryTransport(rateLimits *RateLimitTracker, maxResponseSize int64) *registryTransport {
+	return &registryTransport{
+		next:            ggcrremote.DefaultTransport,
+		rateLimits:      rateLimits,
+		maxResponseSize: maxResponseSize,
+	}
 }
 
 // RoundTrip implements the http.RoundTripper interface.
@@ -387,7 +477,25 @@ func (t *registryTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if t.rateLimits != nil {
 		t.rateLimits.observe(req, resp)
 	}
+
+	switch {
+	case t.maxResponseSize > 0:
+		resp.Body = limits.NewReadCloser(resp.Body, t.maxResponseSize)
+	case metadataPathRE.MatchString(originRequest(req).URL.Path):
+		resp.Body = limits.NewReadCloser(resp.Body, maxManifestSize)
+	}
 	return resp, nil
+}
+
+// originRequest returns the request that started the chain of redirects the
+// request provided belongs to, which is the request itself when it was not
+// redirected.
+func originRequest(req *http.Request) *http.Request {
+	origin := req
+	for origin.Response != nil && origin.Response.Request != nil {
+		origin = origin.Response.Request
+	}
+	return origin
 }
 
 // layerFinder looks for a layer with a given media type in the manifests of an

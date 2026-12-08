@@ -116,6 +116,7 @@ func TestReadFile(t *testing.T) {
 		assert.Len(t, content, MaxFileSize)
 		_, err = ReadFile(root, "too-large")
 		assert.ErrorIs(t, err, ErrFileTooLarge)
+		assert.Contains(t, err.Error(), "limit: 10485760 bytes")
 	})
 }
 

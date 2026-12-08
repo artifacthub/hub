@@ -13,4 +13,5 @@ creds:
 scanner:
   concurrency: 10
   maxImageSize: 4294967296
+  maxReportSize: 52428800
   trivyURL: http://trivy:8081

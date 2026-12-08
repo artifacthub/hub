@@ -140,13 +140,100 @@ func TestTracker(t *testing.T) {
 
 				// Setup services and expectations
 				sw := newServicesWrapper()
-				sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r).Return("", nil)
+				sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r).Return("digest", nil)
 				sw.ec.On("Init", r.RepositoryID)
 				sw.rc.On("CloneRepository", sw.svc.Ctx, r).Return("", "", tests.ErrFake)
 
 				// Run test and check expectations
 				err := New(sw.svc, r, zerolog.Nop()).Run()
 				assert.True(t, errors.Is(err, tests.ErrFake))
+				sw.assertExpectations(t)
+			})
+		}
+	})
+
+	t.Run("error cloning repository: git repository too large updates digest", func(t *testing.T) {
+		testCases := []struct {
+			name                 string
+			repoDigest           string
+			remoteDigest         string
+			bypassDigest         bool
+			expectSetResultsCall bool
+			setResultsErr        error
+			expectUpdateCall     bool
+			updateErr            error
+		}{
+			{
+				name:                 "persists tracking error before updating digest",
+				remoteDigest:         "new-digest",
+				expectSetResultsCall: true,
+				expectUpdateCall:     true,
+			},
+			{
+				name:                 "still returns clone error when updating digest fails",
+				remoteDigest:         "new-digest",
+				expectSetResultsCall: true,
+				expectUpdateCall:     true,
+				updateErr:            tests.ErrFake,
+			},
+			{
+				name:                 "does not update digest when persisting tracking error fails",
+				remoteDigest:         "new-digest",
+				expectSetResultsCall: true,
+				setResultsErr:        tests.ErrFake,
+				expectUpdateCall:     false,
+			},
+			{
+				name:                 "does not update digest when remote digest is empty",
+				remoteDigest:         "",
+				expectSetResultsCall: false,
+				expectUpdateCall:     false,
+			},
+			{
+				name:                 "does not update digest when remote digest matches stored digest",
+				repoDigest:           "same-digest",
+				remoteDigest:         "same-digest",
+				bypassDigest:         true,
+				expectSetResultsCall: false,
+				expectUpdateCall:     false,
+			},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				r := &hub.Repository{
+					RepositoryID: "repo1",
+					Kind:         hub.OPA,
+					URL:          "https://github.com/org1/repo1",
+					Digest:       tc.repoDigest,
+				}
+				cloneErr := fmt.Errorf("%w: object too large", repo.ErrGitRepositoryTooLarge)
+				expectedErrMsg := fmt.Sprintf("error cloning repository: %s", cloneErr.Error())
+				sw := newServicesWrapper()
+				if tc.bypassDigest {
+					sw.svc.Cfg.Set("tracker.bypassDigestCheck", true)
+				}
+				sw.rm.On("GetRemoteDigest", sw.svc.Ctx, r).Return(tc.remoteDigest, nil)
+				sw.ec.On("Init", r.RepositoryID)
+				sw.rc.On("CloneRepository", sw.svc.Ctx, r).Return("", "", cloneErr)
+				var callOrder []string
+				if tc.expectSetResultsCall {
+					sw.rm.On("SetLastTrackingResults", sw.svc.Ctx, r.RepositoryID, expectedErrMsg).
+						Run(func(_ mock.Arguments) { callOrder = append(callOrder, "SetLastTrackingResults") }).
+						Return(tc.setResultsErr)
+				}
+				if tc.expectUpdateCall {
+					sw.rm.On("UpdateDigest", sw.svc.Ctx, r.RepositoryID, tc.remoteDigest).
+						Run(func(_ mock.Arguments) { callOrder = append(callOrder, "UpdateDigest") }).
+						Return(tc.updateErr)
+				}
+
+				err := New(sw.svc, r, zerolog.Nop()).Run()
+				require.ErrorIs(t, err, repo.ErrGitRepositoryTooLarge)
+				if tc.expectSetResultsCall && tc.expectUpdateCall {
+					assert.Equal(t, []string{"SetLastTrackingResults", "UpdateDigest"}, callOrder)
+				}
 				sw.assertExpectations(t)
 			})
 		}

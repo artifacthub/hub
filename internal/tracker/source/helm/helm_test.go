@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -680,6 +681,38 @@ func TestTrackerSource(t *testing.T) {
 		sw.AssertExpectations(t)
 	})
 
+}
+
+func TestLoadChartArchiveChartSize(t *testing.T) {
+	t.Parallel()
+
+	// A chart whose packaged charts are within the limits Helm applies to
+	// each archive, but that exceed the size allowed when put together
+	subchart := newArchive(t,
+		archiveEntry{"subchart/Chart.yaml", []byte("apiVersion: v2\nname: subchart\nversion: 1.0.0\n")},
+		archiveEntry{"subchart/files/a", make([]byte, 4<<20)},
+		archiveEntry{"subchart/files/b", make([]byte, 4<<20)},
+	)
+	const subcharts = maxChartSize/(8<<20) + 1
+	entries := make([]archiveEntry, 0, subcharts+1)
+	entries = append(entries, archiveEntry{"chart/Chart.yaml", []byte("apiVersion: v2\nname: chart\nversion: 1.0.0\n")})
+	for i := range subcharts {
+		entries = append(entries, archiveEntry{fmt.Sprintf("chart/charts/subchart%d-1.0.0.tgz", i), subchart})
+	}
+	archive := newArchive(t, entries...)
+	require.Less(t, len(archive), DefaultMaxChartArchiveSize)
+
+	hc := &tests.HTTPClientMock{}
+	hc.On("Do", mock.Anything).Return(&http.Response{
+		Body:       io.NopCloser(bytes.NewReader(archive)),
+		StatusCode: http.StatusOK,
+	}, nil)
+	u, _ := url.Parse("https://repo.url/chart-1.0.0.tgz")
+
+	chrt, err := LoadChartArchive(context.Background(), u, &LoadChartArchiveOptions{Hc: hc})
+	require.ErrorIs(t, err, limits.ErrContentTooLarge)
+	assert.Contains(t, err.Error(), "error reading chart archive content")
+	assert.Nil(t, chrt)
 }
 
 func TestLoadChartArchiveSizeWarning(t *testing.T) {

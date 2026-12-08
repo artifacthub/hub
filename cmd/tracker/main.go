@@ -81,7 +81,7 @@ func main() {
 		Cfg:                cfg,
 		Rm:                 rm,
 		Pm:                 pm,
-		Rc:                 &repo.Cloner{},
+		Rc:                 repo.NewCloner(cfg),
 		Ec:                 ec,
 		Hc:                 hc,
 		Op:                 op,
