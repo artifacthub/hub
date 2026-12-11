@@ -695,3 +695,67 @@ func TestGetManifestFileOutsideRepository(t *testing.T) {
 	assert.Nil(t, manifest)
 	assert.Empty(t, manifestRaw)
 }
+
+func TestEmptyAndNullInputs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("null repository data", func(t *testing.T) {
+		t.Parallel()
+		sw := source.NewTestsServicesWrapper()
+		i := &hub.TrackerSourceInput{
+			Repository: &hub.Repository{
+				Kind: hub.TektonTask,
+				Data: json.RawMessage("null"),
+			},
+			Svc: sw.Svc,
+		}
+		packages, err := NewTrackerSource(i).GetPackagesAvailable()
+		assert.ErrorContains(t, err, "invalid catalog versioning option")
+		assert.Nil(t, packages)
+	})
+
+	t.Run("unsupported repository kind", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "task1.yaml"), []byte("{}"), 0o600))
+		_, _, err := GetManifest(hub.Helm, "task1", tests.OpenRoot(t, tmpDir), ".")
+		assert.ErrorContains(t, err, "unsupported repository kind")
+	})
+
+	for _, kind := range []hub.RepositoryKind{hub.TektonTask, hub.TektonPipeline, hub.TektonStepAction} {
+		for _, tc := range []struct {
+			name    string
+			content string
+			wantErr string
+		}{
+			{"empty", "", "error validating manifest"},
+			{"null", "null\n", "error validating manifest"},
+			{"scalar", "\"scalar\"\n", "cannot unmarshal string"},
+		} {
+			t.Run(hub.GetKindName(kind)+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				tmpDir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "pkg1.yaml"), []byte(tc.content), 0o600))
+				_, _, err := GetManifest(kind, "pkg1", tests.OpenRoot(t, tmpDir), ".")
+				assert.ErrorContains(t, err, tc.wantErr)
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name       string
+		annotation string
+		wantErr    string
+	}{
+		{"links", linksAnnotation, "invalid links value"},
+		{"maintainers", maintainersAnnotation, "invalid maintainers value"},
+		{"recommendations", recommendationsAnnotation, "invalid recommendations value"},
+		{"screenshots", screenshotsAnnotation, "invalid screenshots value"},
+	} {
+		t.Run("null entry in "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := enrichPackageFromAnnotations(&hub.Package{}, map[string]string{tc.annotation: "[null]"})
+			assert.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}

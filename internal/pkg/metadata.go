@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -75,8 +76,11 @@ func GetPackageMetadata(kind hub.RepositoryKind, root *os.Root, mdFile string) (
 	}
 
 	var md *hub.PackageMetadata
-	if err = yaml.UnmarshalStrict(data, &md); err != nil || md == nil {
+	if err = yaml.UnmarshalStrict(data, &md); err != nil {
 		return nil, fmt.Errorf("error unmarshaling package metadata file: %w", err)
+	}
+	if md == nil {
+		return nil, errors.New("error unmarshaling package metadata file: empty content")
 	}
 	if err := ValidatePackageMetadata(kind, md); err != nil {
 		return md, fmt.Errorf("error validating package metadata file: %w", err)
@@ -179,8 +183,17 @@ func ValidatePackageMetadata(kind hub.RepositoryKind, md *hub.PackageMetadata) e
 
 	}
 
+	// Links
+	if slices.Contains(md.Links, nil) {
+		errs = multierror.Append(errs, fmt.Errorf("%w: %s", ErrInvalidMetadata, "invalid link entry"))
+	}
+
 	// Maintainers
 	for _, maintainer := range md.Maintainers {
+		if maintainer == nil {
+			errs = multierror.Append(errs, fmt.Errorf("%w: %s", ErrInvalidMetadata, "invalid maintainer entry"))
+			continue
+		}
 		if maintainer.Email == "" {
 			errs = multierror.Append(errs, fmt.Errorf("%w: %s", ErrInvalidMetadata, "maintainer email not provided"))
 		}
@@ -191,6 +204,16 @@ func ValidatePackageMetadata(kind hub.RepositoryKind, md *hub.PackageMetadata) e
 		if err := ValidateChange(change); err != nil {
 			errs = multierror.Append(errs, fmt.Errorf("%w: %w", ErrInvalidMetadata, err))
 		}
+	}
+
+	// Recommendations
+	if slices.Contains(md.Recommendations, nil) {
+		errs = multierror.Append(errs, fmt.Errorf("%w: %s", ErrInvalidMetadata, "invalid recommendation entry"))
+	}
+
+	// Screenshots
+	if slices.Contains(md.Screenshots, nil) {
+		errs = multierror.Append(errs, fmt.Errorf("%w: %s", ErrInvalidMetadata, "invalid screenshot entry"))
 	}
 
 	// Containers images
@@ -233,6 +256,10 @@ func ValidateChange(change *hub.Change) error {
 		errs = multierror.Append(errs, errors.New("invalid change: description not provided"))
 	}
 	for _, link := range change.Links {
+		if link == nil {
+			errs = multierror.Append(errs, errors.New("invalid change: invalid link entry"))
+			continue
+		}
 		if link.Name == "" {
 			errs = multierror.Append(errs, errors.New("invalid change: link name not provided"))
 		}
@@ -264,6 +291,9 @@ func ValidateContainersImages(kind hub.RepositoryKind, images []*hub.ContainerIm
 	var errs *multierror.Error
 
 	// Common validation
+	if slices.Contains(images, nil) {
+		return errors.New("invalid image entry")
+	}
 	for _, image := range images {
 		// Check if the image reference is valid
 		if _, err := name.ParseReference(image.Image); err != nil {

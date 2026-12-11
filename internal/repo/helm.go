@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"time"
 
 	"github.com/artifacthub/hub/internal/httpw"
@@ -133,6 +134,21 @@ func loadIndexFile(indexBytes []byte) (*helmrepo.IndexFile, error) {
 	}
 	if indexFile.APIVersion == "" {
 		return nil, helmrepo.ErrNoAPIVersion
+	}
+	// Remove nil and metadata-less entries before sorting, since SortEntries
+	// dereferences each entry's metadata.
+	for name, entries := range indexFile.Entries {
+		filtered := slices.DeleteFunc(entries, func(cv *helmrepo.ChartVersion) bool {
+			return cv == nil || cv.Metadata == nil
+		})
+		if skipped := len(entries) - len(filtered); skipped > 0 {
+			log.Warn().Str("chart", name).Int("skipped", skipped).Msg("skipped invalid entries in helm index file")
+		}
+		if len(filtered) == 0 {
+			delete(indexFile.Entries, name)
+		} else {
+			indexFile.Entries[name] = filtered
+		}
 	}
 	indexFile.SortEntries()
 	return indexFile, nil

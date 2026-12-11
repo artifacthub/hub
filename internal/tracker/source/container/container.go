@@ -113,7 +113,7 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 		// No tags have been set up yet, nothing to do
 		return packagesAvailable, nil
 	}
-	var data *hub.ContainerImageData
+	var data hub.ContainerImageData
 	if err := json.Unmarshal(s.i.Repository.Data, &data); err != nil {
 		return nil, fmt.Errorf("invalid container image data: %w", err)
 	}
@@ -302,7 +302,7 @@ func PreparePackage(
 	// Maintainers
 	if v, ok := md[maintainersAnnotation]; ok {
 		var maintainers []*hub.Maintainer
-		if err := json.Unmarshal([]byte(v), &maintainers); err != nil {
+		if err := json.Unmarshal([]byte(v), &maintainers); err != nil || slices.Contains(maintainers, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid maintainers value", errInvalidAnnotation))
 		} else {
 			p.Maintainers = maintainers

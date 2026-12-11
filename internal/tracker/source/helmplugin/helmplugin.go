@@ -109,8 +109,11 @@ func GetMetadata(root *os.Root, mdFile string) (*plugin.Metadata, error) {
 		return nil, fmt.Errorf("error reading plugin metadata file: %w", err)
 	}
 	var md *plugin.Metadata
-	if err = yaml.Unmarshal(data, &md); err != nil || md == nil {
+	if err = yaml.Unmarshal(data, &md); err != nil {
 		return nil, fmt.Errorf("error unmarshaling plugin metadata file: %w", err)
+	}
+	if md == nil {
+		return nil, errors.New("error unmarshaling plugin metadata file: empty content")
 	}
 	if err := validateMetadata(md); err != nil {
 		return md, fmt.Errorf("error validating plugin metadata: %w", err)

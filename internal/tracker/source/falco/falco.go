@@ -1,9 +1,11 @@
 package falco
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -67,8 +69,8 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 			s.warn(fmt.Errorf("error reading rules metadata file (%s): %w", pkgPath, err))
 			return nil
 		}
-		var md *RulesMetadata
-		if err = yaml.Unmarshal(data, &md); err != nil || md == nil {
+		var md RulesMetadata
+		if err = yaml.Unmarshal(data, &md); err != nil {
 			s.warn(fmt.Errorf("error unmarshaling rules metadata file: %w", err))
 			return nil
 		}
@@ -79,7 +81,7 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 		}
 
 		// Prepare and store package version
-		p, err := s.preparePackage(s.i.Repository, md, "/"+pkgPath)
+		p, err := s.preparePackage(s.i.Repository, &md, "/"+pkgPath)
 		if err != nil {
 			s.warn(fmt.Errorf("error preparing package: %w", err))
 			return nil
@@ -111,6 +113,11 @@ func (s *TrackerSource) preparePackage(r *hub.Repository, md *RulesMetadata, pkg
 	// Skip package versions ignored in the repository metadata
 	if s.i.RepositoryMetadata.IgnoresPackage(md.Name, version) {
 		return nil, nil
+	}
+
+	// Validate rules entries
+	if slices.Contains(md.Rules, nil) {
+		return nil, errors.New("invalid rules entry")
 	}
 
 	// Prepare package from metadata

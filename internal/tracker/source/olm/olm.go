@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -281,9 +282,13 @@ func getManifest(root *os.Root, dirPath string) (*manifests.PackageManifest, err
 	if err != nil {
 		return nil, fmt.Errorf("error reading manifest file (%s): %w", manifestPath, err)
 	}
-	manifest := &manifests.PackageManifest{}
+	var manifest *manifests.PackageManifest
 	if err = yaml.Unmarshal(manifestData, &manifest); err != nil {
 		return nil, fmt.Errorf("error unmarshaling manifest file: %w", err)
+	}
+	if manifest == nil {
+		// Treat an empty or null manifest file as absent so bundle detection can proceed
+		return nil, nil
 	}
 
 	return manifest, nil
@@ -300,9 +305,12 @@ func getBundleAnnotations(root *os.Root, dirPath string) (*manifests.Annotations
 		}
 		return nil, fmt.Errorf("error reading annotations file (%s): %w", annotationsPath, err)
 	}
-	annotationsFile := &manifests.AnnotationsFile{}
+	var annotationsFile *manifests.AnnotationsFile
 	if err = yaml.Unmarshal(annotationsData, &annotationsFile); err != nil {
 		return nil, fmt.Errorf("error unmarshaling annotations file: %w", err)
+	}
+	if annotationsFile == nil {
+		return nil, errors.New("error unmarshaling annotations file: empty content")
 	}
 
 	return &annotationsFile.Annotations, nil
@@ -326,9 +334,12 @@ func getCSV(root *os.Root, dirPath string) (*operatorsv1alpha1.ClusterServiceVer
 	if err != nil {
 		return nil, nil, fmt.Errorf("error reading csv file: %w", err)
 	}
-	csv := &operatorsv1alpha1.ClusterServiceVersion{}
+	var csv *operatorsv1alpha1.ClusterServiceVersion
 	if err = yaml.Unmarshal(csvData, &csv); err != nil {
 		return nil, nil, fmt.Errorf("error unmarshaling csv file: %w", err)
+	}
+	if csv == nil {
+		return nil, nil, errors.New("error unmarshaling csv file: empty content")
 	}
 
 	return csv, csvData, nil
@@ -374,9 +385,12 @@ func getContainersImages(
 	type CSV struct {
 		Spec Spec `json:"spec"`
 	}
-	csvRI := &CSV{}
+	var csvRI CSV
 	if err := yaml.Unmarshal(csvData, &csvRI); err == nil {
 		for _, image := range csvRI.Spec.RelatedImages {
+			if image == nil {
+				continue
+			}
 			if !imagesContain(images, image) {
 				images = append(images, image)
 			}
@@ -490,7 +504,12 @@ func PreparePackage(r *hub.Repository, md *Metadata) (*hub.Package, error) {
 	}
 	var crdsExamples []interface{}
 	if err := json.Unmarshal([]byte(md.CSV.Annotations["alm-examples"]), &crdsExamples); err == nil {
-		p.CRDsExamples = crdsExamples
+		crdsExamples = slices.DeleteFunc(crdsExamples, func(e interface{}) bool {
+			return e == nil
+		})
+		if len(crdsExamples) > 0 {
+			p.CRDsExamples = crdsExamples
+		}
 	}
 
 	// Alternative name
@@ -527,7 +546,7 @@ func PreparePackage(r *hub.Repository, md *Metadata) (*hub.Package, error) {
 	// Recommendations
 	if v, ok := md.CSV.Annotations[recommendationsAnnotation]; ok {
 		var recommendations []*hub.Recommendation
-		if err := yaml.Unmarshal([]byte(v), &recommendations); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &recommendations); err != nil || slices.Contains(recommendations, nil) {
 			return nil, fmt.Errorf("invalid recommendations value: %s", v)
 		}
 		p.Recommendations = recommendations
@@ -536,7 +555,7 @@ func PreparePackage(r *hub.Repository, md *Metadata) (*hub.Package, error) {
 	// Screenshots
 	if v, ok := md.CSV.Annotations[screenshotsAnnotation]; ok {
 		var screenshots []*hub.Screenshot
-		if err := yaml.Unmarshal([]byte(v), &screenshots); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &screenshots); err != nil || slices.Contains(screenshots, nil) {
 			return nil, fmt.Errorf("invalid screenshots value: %s", v)
 		}
 		p.Screenshots = screenshots

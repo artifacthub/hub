@@ -132,8 +132,8 @@ func (c *Cloner) CloneRepository(ctx context.Context, r *hub.Repository) (string
 func usesTags(r *hub.Repository) bool {
 	switch r.Kind {
 	case hub.TektonTask, hub.TektonPipeline, hub.TektonStepAction:
-		var data *hub.TektonData
-		if err := json.Unmarshal(r.Data, &data); err != nil || data == nil {
+		var data hub.TektonData
+		if err := json.Unmarshal(r.Data, &data); err != nil {
 			return false
 		}
 		return data.Versioning == hub.TektonGitBasedVersioning

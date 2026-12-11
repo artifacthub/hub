@@ -393,10 +393,12 @@ func prepareGatekeeperData(root *os.Root, pkgPath string) (map[string]interface{
 					Content: content,
 				})
 			}
-			examples = append(examples, &GKExample{
-				Name:  t.Name,
-				Cases: cases,
-			})
+			if len(cases) > 0 {
+				examples = append(examples, &GKExample{
+					Name:  t.Name,
+					Cases: cases,
+				})
+			}
 		}
 	}
 

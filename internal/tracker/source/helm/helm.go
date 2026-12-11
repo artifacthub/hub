@@ -11,6 +11,7 @@ import (
 	"path"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -209,6 +210,10 @@ func (s *TrackerSource) getCharts() (map[string][]*helmrepo.ChartVersion, error)
 		// Read available charts versions from index file
 		for name, chartVersions := range indexFile.Entries {
 			for _, chartVersion := range chartVersions {
+				// Guard against custom HelmIndexLoader implementations returning nil entries
+				if chartVersion == nil || chartVersion.Metadata == nil {
+					continue
+				}
 				charts[name] = append(charts[name], chartVersion)
 			}
 		}
@@ -559,6 +564,9 @@ func EnrichPackageFromChart(p *hub.Package, chrt *chart.Chart) {
 	// Dependencies
 	dependencies := make([]map[string]string, 0, len(md.Dependencies))
 	for _, dependency := range md.Dependencies {
+		if dependency == nil {
+			continue
+		}
 		dependencies = append(dependencies, map[string]string{
 			"name":       dependency.Name,
 			"version":    dependency.Version,
@@ -593,7 +601,7 @@ func EnrichPackageFromChart(p *hub.Package, chrt *chart.Chart) {
 	// Maintainers
 	var maintainers []*hub.Maintainer
 	for _, entry := range md.Maintainers {
-		if entry.Email != "" {
+		if entry != nil && entry.Email != "" {
 			maintainers = append(maintainers, &hub.Maintainer{
 				Name:  entry.Name,
 				Email: entry.Email,
@@ -702,7 +710,7 @@ func EnrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// CRDs
 	if v, ok := annotations[crdsAnnotation]; ok {
 		var crds []interface{}
-		if err := yaml.Unmarshal([]byte(v), &crds); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &crds); err != nil || slices.Contains(crds, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid crds value", errInvalidAnnotation))
 		} else {
 			p.CRDs = crds
@@ -712,7 +720,7 @@ func EnrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// CRDs examples
 	if v, ok := annotations[crdsExamplesAnnotation]; ok {
 		var crdsExamples []interface{}
-		if err := yaml.Unmarshal([]byte(v), &crdsExamples); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &crdsExamples); err != nil || slices.Contains(crdsExamples, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid crdsExamples value", errInvalidAnnotation))
 		} else {
 			p.CRDsExamples = crdsExamples
@@ -764,7 +772,7 @@ func EnrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Links
 	if v, ok := annotations[linksAnnotation]; ok {
 		var links []*hub.Link
-		if err := yaml.Unmarshal([]byte(v), &links); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &links); err != nil || slices.Contains(links, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid links value", errInvalidAnnotation))
 		} else {
 		LL:
@@ -783,7 +791,7 @@ func EnrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Maintainers
 	if v, ok := annotations[maintainersAnnotation]; ok {
 		var maintainers []*hub.Maintainer
-		if err := yaml.Unmarshal([]byte(v), &maintainers); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &maintainers); err != nil || slices.Contains(maintainers, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid maintainers value", errInvalidAnnotation))
 		} else {
 		ML:
@@ -832,7 +840,7 @@ func EnrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Recommendations
 	if v, ok := annotations[recommendationsAnnotation]; ok {
 		var recommendations []*hub.Recommendation
-		if err := yaml.Unmarshal([]byte(v), &recommendations); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &recommendations); err != nil || slices.Contains(recommendations, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid recommendations value", errInvalidAnnotation))
 		} else {
 			p.Recommendations = recommendations
@@ -842,7 +850,7 @@ func EnrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Screenshots
 	if v, ok := annotations[screenshotsAnnotation]; ok {
 		var screenshots []*hub.Screenshot
-		if err := yaml.Unmarshal([]byte(v), &screenshots); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &screenshots); err != nil || slices.Contains(screenshots, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid screenshots value", errInvalidAnnotation))
 		} else {
 			p.Screenshots = screenshots
@@ -861,14 +869,14 @@ func EnrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 
 	// Sign key
 	if v, ok := annotations[signKeyAnnotation]; ok {
-		var signKey *hub.SignKey
+		var signKey hub.SignKey
 		if err := yaml.Unmarshal([]byte(v), &signKey); err != nil {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid sign key value", errInvalidAnnotation))
 		} else {
 			if signKey.URL == "" {
 				errs = multierror.Append(errs, fmt.Errorf("%w: sign key url not provided", errInvalidAnnotation))
 			} else {
-				p.SignKey = signKey
+				p.SignKey = &signKey
 			}
 		}
 	}
@@ -913,10 +921,8 @@ func parseContainersImages(v string) ([]*hub.ContainerImage, error) {
 	if err := yaml.Unmarshal([]byte(v), &images); err != nil {
 		return nil, err
 	}
-	for _, image := range images {
-		if image == nil {
-			return nil, errors.New("invalid containers images entry")
-		}
+	if slices.Contains(images, nil) {
+		return nil, errors.New("invalid containers images entry")
 	}
 	return images, nil
 }

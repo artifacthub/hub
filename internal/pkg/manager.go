@@ -279,7 +279,7 @@ func (m *Manager) Register(ctx context.Context, pkg *hub.Package) error {
 	}
 	validMaintainers := make([]*hub.Maintainer, 0, len(pkg.Maintainers))
 	for _, m := range pkg.Maintainers {
-		if m.Email == "" {
+		if m == nil || m.Email == "" {
 			continue
 		}
 		if m.Name == "" {

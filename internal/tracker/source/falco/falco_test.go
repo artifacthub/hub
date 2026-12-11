@@ -2,6 +2,7 @@ package falco
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/artifacthub/hub/internal/hub"
@@ -9,6 +10,7 @@ import (
 	"github.com/artifacthub/hub/internal/tests"
 	"github.com/artifacthub/hub/internal/tracker/source"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTrackerSource(t *testing.T) {
@@ -292,5 +294,45 @@ func TestTrackerSource(t *testing.T) {
 				sw.AssertExpectations(t)
 			})
 		}
+	})
+
+	t.Run("empty metadata file is ignored", func(t *testing.T) {
+		t.Parallel()
+
+		tmpDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "empty.yaml"), []byte(""), 0o600))
+		sw := source.NewTestsServicesWrapper()
+		i := &hub.TrackerSourceInput{
+			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, tmpDir),
+			BasePath:   ".",
+			Svc:        sw.Svc,
+		}
+
+		packages, err := NewTrackerSource(i).GetPackagesAvailable()
+		assert.Equal(t, map[string]*hub.Package{}, packages)
+		assert.NoError(t, err)
+		sw.AssertExpectations(t)
+	})
+
+	t.Run("null rule entry", func(t *testing.T) {
+		t.Parallel()
+
+		tmpDir := t.TempDir()
+		content := "kind: FalcoRules\nname: test\nversion: 0.1.0\nrules:\n  - raw: valid\n  - null\n"
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "test.yaml"), []byte(content), 0o600))
+		sw := source.NewTestsServicesWrapper()
+		i := &hub.TrackerSourceInput{
+			Repository: &hub.Repository{},
+			Root:       tests.OpenRoot(t, tmpDir),
+			BasePath:   ".",
+			Svc:        sw.Svc,
+		}
+		sw.Ec.On("Append", i.Repository.RepositoryID, "error preparing package: invalid rules entry").Return()
+
+		packages, err := NewTrackerSource(i).GetPackagesAvailable()
+		assert.Equal(t, map[string]*hub.Package{}, packages)
+		assert.NoError(t, err)
+		sw.AssertExpectations(t)
 	})
 }

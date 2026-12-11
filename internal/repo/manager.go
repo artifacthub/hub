@@ -368,7 +368,7 @@ func (m *Manager) ClaimOwnership(ctx context.Context, repoName, orgName string) 
 	// Transfer repository if the requesting user is listed as one of the
 	// repository owners in the metadata file
 	for _, owner := range md.Owners {
-		if owner.Email == userEmail {
+		if owner != nil && owner.Email == userEmail {
 			return m.Transfer(ctx, repoName, orgName, true)
 		}
 	}
@@ -492,8 +492,11 @@ func (m *Manager) GetMetadata(
 
 	// Parse and validate metadata
 	var md *hub.RepositoryMetadata
-	if err = yaml.Unmarshal(data, &md); err != nil || md == nil {
+	if err = yaml.Unmarshal(data, &md); err != nil {
 		return nil, fmt.Errorf("error unmarshaling repository metadata file: %w", err)
+	}
+	if md == nil {
+		return nil, errors.New("error unmarshaling repository metadata file: empty content")
 	}
 	if md.RepositoryID != "" {
 		if _, err := uuid.FromString(md.RepositoryID); err != nil {
@@ -634,7 +637,7 @@ func (m *Manager) GetRemoteDigest(ctx context.Context, r *hub.Repository) (strin
 
 		// Do not track repo's digest for Tekton repos using git based versioning
 		if (r.Kind == hub.TektonTask || r.Kind == hub.TektonPipeline || r.Kind == hub.TektonStepAction) && r.Data != nil {
-			var data *hub.TektonData
+			var data hub.TektonData
 			if err := json.Unmarshal(r.Data, &data); err != nil {
 				return "", fmt.Errorf("invalid tekton repository data: %w", err)
 			}
@@ -936,7 +939,7 @@ func validateData(r *hub.Repository) error {
 	switch r.Kind {
 	case hub.Container:
 		if r.Data != nil {
-			var data *hub.ContainerImageData
+			var data hub.ContainerImageData
 			if err := json.Unmarshal(r.Data, &data); err != nil {
 				return fmt.Errorf("invalid container image data: %w", err)
 			}

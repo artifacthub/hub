@@ -33,6 +33,28 @@ func TestTrackerSource(t *testing.T) {
 		sw.AssertExpectations(t)
 	})
 
+	t.Run("empty or null metadata file", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name    string
+			content string
+		}{
+			{"empty", ""},
+			{"comment only", "# comment\n"},
+			{"null", "null\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tmpDir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "plugin.yaml"), []byte(tc.content), 0o600))
+				md, err := GetMetadata(tests.OpenRoot(t, tmpDir), "plugin.yaml")
+				assert.EqualError(t, err, "error unmarshaling plugin metadata file: empty content")
+				assert.Nil(t, md)
+			})
+		}
+	})
+
 	t.Run("invalid package metadata file", func(t *testing.T) {
 		t.Parallel()
 
