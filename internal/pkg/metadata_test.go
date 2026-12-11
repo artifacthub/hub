@@ -56,6 +56,27 @@ func TestGetPackageMetadata(t *testing.T) {
 		assert.Equal(t, "error unmarshaling package metadata file: yaml: line 2: found unexpected end of stream", err.Error())
 	})
 
+	t.Run("empty or null package metadata file", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			content string
+		}{
+			{"empty", ""},
+			{"comment only", "# comment\n"},
+			{"null", "null\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tmpDir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "artifacthub-pkg.yml"), []byte(tc.content), 0o600))
+				md, err := GetPackageMetadata(hub.Keptn, tests.OpenRoot(t, tmpDir), "artifacthub-pkg")
+				assert.EqualError(t, err, "error unmarshaling package metadata file: empty content")
+				assert.Nil(t, md)
+			})
+		}
+	})
+
 	t.Run("error validating package metadata file", func(t *testing.T) {
 		t.Parallel()
 		md, err := GetPackageMetadata(hub.Keptn, root, "no-version")
@@ -734,6 +755,35 @@ func TestValidatePackageMetadata(t *testing.T) {
 				},
 				[]string{
 					`only "bootc" and "bootc-alternative-location" images can be provided`,
+				},
+			},
+			{
+				hub.Kubewarden,
+				&hub.PackageMetadata{
+					Version:         "1.0.0",
+					Name:            "pkg1",
+					DisplayName:     "Package 1",
+					CreatedAt:       "2006-01-02T15:04:05Z",
+					Description:     "description",
+					Links:           []*hub.Link{nil},
+					Maintainers:     []*hub.Maintainer{nil},
+					Recommendations: []*hub.Recommendation{nil},
+					Screenshots:     []*hub.Screenshot{nil},
+					Changes: []*hub.Change{
+						{
+							Description: "feature 1",
+							Links:       []*hub.Link{nil},
+						},
+					},
+					ContainersImages: []*hub.ContainerImage{nil},
+				},
+				[]string{
+					"invalid metadata: invalid link entry",
+					"invalid metadata: invalid maintainer entry",
+					"invalid change: invalid link entry",
+					"invalid metadata: invalid recommendation entry",
+					"invalid metadata: invalid screenshot entry",
+					"invalid metadata: invalid image entry",
 				},
 			},
 		}

@@ -718,8 +718,9 @@ func TestFilesSizeLimit(t *testing.T) {
 		// Empty suites and cases are ignored
 		for _, suite := range []string{"", "tests: [{name: test1, cases: [null]}]"} {
 			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "suite.yaml"), []byte(suite), 0o600))
-			_, err = prepareGatekeeperData(root, ".")
-			assert.NoError(t, err)
+			data, err = prepareGatekeeperData(root, ".")
+			require.NoError(t, err)
+			assert.Empty(t, data[GatekeeperExamplesKey])
 		}
 	})
 }

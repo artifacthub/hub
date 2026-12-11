@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -734,6 +735,25 @@ func TestClaimOwnership(t *testing.T) {
 		db.AssertExpectations(t)
 		rc.AssertExpectations(t)
 	})
+
+	t.Run("ownership claim succeeded with null owner entry", func(t *testing.T) {
+		t.Parallel()
+		db := &tests.DBMock{}
+		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", true).Return(helmRepoJSON, nil)
+		db.On("QueryRow", ctx, getUserEmailDBQ, userID).Return("owner1@email.com", nil)
+		db.On("Exec", ctx, transferRepoDBQ, "repo1", userIDP, orgP, true).Return(nil)
+		hc := &tests.HTTPClientMock{}
+		hc.On("Do", mdYmlReq).Return(&http.Response{
+			Body:       io.NopCloser(strings.NewReader("owners:\n  - null\n  - email: owner1@email.com\n")),
+			StatusCode: http.StatusOK,
+		}, nil)
+		m := NewManager(cfg, db, nil, hc)
+
+		err := m.ClaimOwnership(ctx, "repo1", org)
+		assert.NoError(t, err)
+		db.AssertExpectations(t)
+		hc.AssertExpectations(t)
+	})
 }
 
 func TestDelete(t *testing.T) {
@@ -1098,6 +1118,28 @@ func TestGetMetadata(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
+	t.Run("local file: empty or null repository metadata file", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager(cfg, nil, nil, nil)
+		for _, tc := range []struct {
+			name    string
+			content string
+		}{
+			{"empty", ""},
+			{"comment only", "# comment\n"},
+			{"null", "null\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tmpDir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "artifacthub-repo.yml"), []byte(tc.content), 0o600))
+				md, err := m.GetMetadata(&hub.Repository{Kind: hub.OPA}, tests.OpenRoot(t, tmpDir), ".")
+				assert.EqualError(t, err, "error unmarshaling repository metadata file: empty content")
+				assert.Nil(t, md)
+			})
+		}
+	})
+
 	t.Run("remote file (http): error downloading repository metadata file", func(t *testing.T) {
 		t.Parallel()
 		hc := &tests.HTTPClientMock{}
@@ -1445,6 +1487,24 @@ func TestGetRemoteDigest(t *testing.T) {
 		assert.Equal(t, "32b4478532e3fbd46940cfaa0b288bc328817cec9ef38e81c9d19a803bcff285", digest)
 		assert.Nil(t, err)
 		tg.AssertExpectations(t)
+	})
+
+	t.Run("tekton: null repository data does not panic", func(t *testing.T) {
+		t.Parallel()
+		ts := httptest.NewTLSServer(http.NotFoundHandler())
+		t.Cleanup(ts.Close)
+
+		// Listing the remote is expected to fail (self-signed TLS cert) after
+		// the Tekton data unmarshal and versioning check succeed without panic.
+		m := NewManager(cfg, nil, nil, nil)
+		_, err := m.GetRemoteDigest(ctx, &hub.Repository{
+			Kind: hub.TektonTask,
+			Name: "repo1",
+			URL:  ts.URL + "/org/repo.git",
+			Data: json.RawMessage("null"),
+		})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "invalid tekton repository data")
 	})
 }
 
@@ -2237,6 +2297,16 @@ func TestValidateURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateDataNullContainerData(t *testing.T) {
+	t.Parallel()
+
+	err := validateData(&hub.Repository{
+		Kind: hub.Container,
+		Data: json.RawMessage("null"),
+	})
+	assert.NoError(t, err)
 }
 
 func withRepositoryCloner(rc hub.RepositoryCloner) func(m *Manager) {

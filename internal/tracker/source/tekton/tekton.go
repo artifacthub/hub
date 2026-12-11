@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -112,7 +113,7 @@ func (s *TrackerSource) GetPackagesAvailable() (map[string]*hub.Package, error) 
 	if s.i.Repository.Data == nil {
 		return nil, errors.New("required repository data field not provided")
 	}
-	var data *hub.TektonData
+	var data hub.TektonData
 	if err := json.Unmarshal(s.i.Repository.Data, &data); err != nil {
 		return nil, fmt.Errorf("invalid tekton repository data: %w", err)
 	}
@@ -333,8 +334,10 @@ func GetManifest(
 		manifest = &v1.Pipeline{}
 	case hub.TektonStepAction:
 		manifest = &v1alpha.StepAction{}
+	default:
+		return nil, nil, errors.New("unsupported repository kind")
 	}
-	if err := yaml.Unmarshal(manifestData, &manifest); err != nil {
+	if err := yaml.Unmarshal(manifestData, manifest); err != nil {
 		return nil, nil, err
 	}
 	if err := validateManifest(manifest); err != nil {
@@ -644,7 +647,7 @@ func enrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Links
 	if v, ok := annotations[linksAnnotation]; ok {
 		var links []*hub.Link
-		if err := yaml.Unmarshal([]byte(v), &links); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &links); err != nil || slices.Contains(links, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid links value", errInvalidAnnotation))
 		} else {
 			p.Links = append(p.Links, links...)
@@ -654,7 +657,7 @@ func enrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Maintainers
 	if v, ok := annotations[maintainersAnnotation]; ok {
 		var maintainers []*hub.Maintainer
-		if err := yaml.Unmarshal([]byte(v), &maintainers); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &maintainers); err != nil || slices.Contains(maintainers, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid maintainers value", errInvalidAnnotation))
 		} else {
 			var invalidMaintainersFound bool
@@ -676,7 +679,7 @@ func enrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Recommendations
 	if v, ok := annotations[recommendationsAnnotation]; ok {
 		var recommendations []*hub.Recommendation
-		if err := yaml.Unmarshal([]byte(v), &recommendations); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &recommendations); err != nil || slices.Contains(recommendations, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid recommendations value", errInvalidAnnotation))
 		} else {
 			p.Recommendations = recommendations
@@ -686,7 +689,7 @@ func enrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Screenshots
 	if v, ok := annotations[screenshotsAnnotation]; ok {
 		var screenshots []*hub.Screenshot
-		if err := yaml.Unmarshal([]byte(v), &screenshots); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &screenshots); err != nil || slices.Contains(screenshots, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid screenshots value", errInvalidAnnotation))
 		} else {
 			p.Screenshots = screenshots

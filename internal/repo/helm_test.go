@@ -173,4 +173,38 @@ func TestHelmIndexLoaderLoadIndex(t *testing.T) {
 		assert.Contains(t, err.Error(), "failed to fetch")
 		assert.Contains(t, err.Error(), "404")
 	})
+
+	t.Run("null and metadata-less entries are filtered before sorting", func(t *testing.T) {
+		t.Parallel()
+
+		indexWithNulls := []byte(`apiVersion: v1
+entries:
+  chart1:
+    - null
+    - name: chart1
+      version: 1.0.0
+      urls:
+        - https://example.com/chart1-1.0.0.tgz
+    - urls:
+        - https://example.com/chart1-no-metadata.tgz
+    - name: chart1
+      version: 2.0.0
+      urls:
+        - https://example.com/chart1-2.0.0.tgz
+  only-null:
+    - null
+`)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(indexWithNulls)
+		}))
+		t.Cleanup(ts.Close)
+
+		l := &HelmIndexLoader{}
+		indexFile, _, err := l.LoadIndex(&hub.Repository{Name: "repo1", URL: ts.URL})
+		require.NoError(t, err)
+		require.Len(t, indexFile.Entries["chart1"], 2)
+		assert.Equal(t, "2.0.0", indexFile.Entries["chart1"][0].Version)
+		assert.Equal(t, "1.0.0", indexFile.Entries["chart1"][1].Version)
+		assert.NotContains(t, indexFile.Entries, "only-null")
+	})
 }

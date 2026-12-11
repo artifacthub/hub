@@ -164,6 +164,76 @@ func TestTrackerSourceBypassDigestCheck(t *testing.T) {
 	sw.AssertExpectations(t)
 }
 
+func TestTrackerSourceNullRepositoryData(t *testing.T) {
+	t.Parallel()
+
+	sw := source.NewTestsServicesWrapper()
+	i := &hub.TrackerSourceInput{
+		Repository: &hub.Repository{
+			RepositoryID: "repo1",
+			URL:          hub.RepositoryOCIPrefix + "registry.io/ns/img",
+			Data:         json.RawMessage("null"),
+		},
+		Svc: sw.Svc,
+	}
+
+	packages, err := NewTrackerSource(i).GetPackagesAvailable()
+	require.NoError(t, err)
+	assert.Empty(t, packages)
+	sw.AssertExpectations(t)
+}
+
+func TestPreparePackageNullMaintainer(t *testing.T) {
+	t.Parallel()
+
+	manifest := `{
+		"schemaVersion": 2,
+		"mediaType": "application/vnd.oci.image.manifest.v1+json",
+		"config": {"mediaType": "application/vnd.oci.image.config.v1+json", "size": 2, "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+		"layers": [],
+		"annotations": {
+			"org.opencontainers.image.created": "2024-01-01T00:00:00Z",
+			"org.opencontainers.image.description": "Test image",
+			"io.artifacthub.package.readme-url": "https://example.com/README.md",
+			"io.artifacthub.package.maintainers": "[null]"
+		}
+	}`
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/":
+			w.WriteHeader(http.StatusOK)
+		case "/v2/ns/img/manifests/1.0.0":
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write([]byte(manifest))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer registry.Close()
+	host := strings.TrimPrefix(registry.URL, "http://")
+
+	sw := source.NewTestsServicesWrapper()
+	readmeReq, _ := httpw.NewRequest("GET", "https://example.com/README.md", nil)
+	readmeReq = readmeReq.WithContext(sw.Svc.Ctx)
+	sw.Hc.On("Do", readmeReq).Return(&http.Response{
+		Body:       io.NopCloser(strings.NewReader("readme")),
+		StatusCode: http.StatusOK,
+	}, nil)
+	sw.Sc.On("HasCosignSignature", sw.Svc.Ctx, host+"/ns/img:1.0.0", "", "").Return(false, nil)
+
+	_, err := PreparePackage(
+		sw.Svc.Ctx,
+		sw.Svc.Cfg,
+		sw.Hc,
+		sw.Is,
+		sw.Sc,
+		&hub.Repository{URL: hub.RepositoryOCIPrefix + host + "/ns/img"},
+		"1.0.0",
+	)
+	assert.ErrorContains(t, err, "invalid maintainers value")
+	sw.AssertExpectations(t)
+}
+
 func TestGetLabelsFromConfig(t *testing.T) {
 	t.Parallel()
 

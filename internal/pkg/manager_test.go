@@ -1171,6 +1171,20 @@ func TestRegister(t *testing.T) {
 		db.AssertExpectations(t)
 	})
 
+	t.Run("nil maintainer entry is skipped", func(t *testing.T) {
+		t.Parallel()
+		db := &tests.DBMock{}
+		db.On("Exec", ctx, registerPkgDBQ, mock.Anything).Return(nil)
+		m := NewManager(db)
+
+		p := newTestPkg()
+		p.Maintainers = []*hub.Maintainer{nil, {Name: "user1", Email: "user1@email.com"}}
+		err := m.Register(ctx, p)
+		assert.NoError(t, err)
+		assert.Equal(t, []*hub.Maintainer{{Name: "user1", Email: "user1@email.com"}}, p.Maintainers)
+		db.AssertExpectations(t)
+	})
+
 	t.Run("database error", func(t *testing.T) {
 		t.Parallel()
 		db := &tests.DBMock{}

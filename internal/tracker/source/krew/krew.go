@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
 
 	"github.com/Masterminds/semver/v3"
@@ -134,8 +135,11 @@ func GetManifest(root *os.Root, pluginManifestPath string) (*index.Plugin, []byt
 		return nil, nil, fmt.Errorf("error reading plugin manifest file: %w", err)
 	}
 	var manifest *index.Plugin
-	if err = yaml.Unmarshal(manifestRaw, &manifest); err != nil || manifest == nil {
+	if err = yaml.Unmarshal(manifestRaw, &manifest); err != nil {
 		return nil, nil, fmt.Errorf("error unmarshaling plugin manifest file: %w", err)
+	}
+	if manifest == nil {
+		return nil, nil, errors.New("error unmarshaling plugin manifest file: empty content")
 	}
 	if err := validateManifest(manifest); err != nil {
 		return manifest, manifestRaw, fmt.Errorf("error validating plugin manifest: %w", err)
@@ -175,6 +179,9 @@ func PreparePackage(r *hub.Repository, manifest *index.Plugin, manifestRaw []byt
 	// Prepare supported platforms
 	var platforms []string
 	for _, platform := range manifest.Spec.Platforms {
+		if platform.Selector == nil {
+			continue
+		}
 		l := platform.Selector.MatchLabels
 		switch {
 		case l[osKey] != "" && l[archKey] != "":
@@ -263,7 +270,7 @@ func enrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Links
 	if v, ok := annotations[linksAnnotation]; ok {
 		var links []*hub.Link
-		if err := yaml.Unmarshal([]byte(v), &links); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &links); err != nil || slices.Contains(links, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid links value", errInvalidAnnotation))
 		} else {
 			p.Links = links
@@ -273,7 +280,7 @@ func enrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Maintainers
 	if v, ok := annotations[maintainersAnnotation]; ok {
 		var maintainers []*hub.Maintainer
-		if err := yaml.Unmarshal([]byte(v), &maintainers); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &maintainers); err != nil || slices.Contains(maintainers, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid maintainers value", errInvalidAnnotation))
 		} else {
 			var invalidMaintainersFound bool
@@ -300,7 +307,7 @@ func enrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Recommendations
 	if v, ok := annotations[recommendationsAnnotation]; ok {
 		var recommendations []*hub.Recommendation
-		if err := yaml.Unmarshal([]byte(v), &recommendations); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &recommendations); err != nil || slices.Contains(recommendations, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid recommendations value", errInvalidAnnotation))
 		} else {
 			p.Recommendations = recommendations
@@ -310,7 +317,7 @@ func enrichPackageFromAnnotations(p *hub.Package, annotations map[string]string)
 	// Screenshots
 	if v, ok := annotations[screenshotsAnnotation]; ok {
 		var screenshots []*hub.Screenshot
-		if err := yaml.Unmarshal([]byte(v), &screenshots); err != nil {
+		if err := yaml.Unmarshal([]byte(v), &screenshots); err != nil || slices.Contains(screenshots, nil) {
 			errs = multierror.Append(errs, fmt.Errorf("%w: invalid screenshots value", errInvalidAnnotation))
 		} else {
 			p.Screenshots = screenshots

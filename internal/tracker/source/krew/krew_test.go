@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/krew/pkg/index"
 )
 
 func TestTrackerSource(t *testing.T) {
@@ -273,6 +275,62 @@ func TestTrackerSourceFilesOutsideRepository(t *testing.T) {
 			}
 			assert.Len(t, packages, tc.expectedPackages)
 			sw.AssertExpectations(t)
+		})
+	}
+}
+
+func TestEmptyAndNullInputs(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"empty", ""},
+		{"comment only", "# comment\n"},
+		{"null", "null\n"},
+	} {
+		t.Run("manifest/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmpDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "manifest.yaml"), []byte(tc.content), 0o600))
+			manifest, manifestRaw, err := GetManifest(tests.OpenRoot(t, tmpDir), "manifest.yaml")
+			assert.EqualError(t, err, "error unmarshaling plugin manifest file: empty content")
+			assert.Nil(t, manifest)
+			assert.Nil(t, manifestRaw)
+		})
+	}
+
+	t.Run("platform with nil selector is ignored", func(t *testing.T) {
+		t.Parallel()
+		manifest := &index.Plugin{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-plugin"},
+			Spec: index.PluginSpec{
+				Version:          "v0.1.0",
+				ShortDescription: "Test plugin",
+				Platforms:        []index.Platform{{Selector: nil}},
+			},
+		}
+		p, err := PreparePackage(&hub.Repository{}, manifest, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "test-plugin", p.Name)
+		assert.Empty(t, p.Data[PlatformsKey])
+	})
+
+	for _, tc := range []struct {
+		name       string
+		annotation string
+		wantErr    string
+	}{
+		{"links", linksAnnotation, "invalid links value"},
+		{"maintainers", maintainersAnnotation, "invalid maintainers value"},
+		{"recommendations", recommendationsAnnotation, "invalid recommendations value"},
+		{"screenshots", screenshotsAnnotation, "invalid screenshots value"},
+	} {
+		t.Run("null entry in "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := enrichPackageFromAnnotations(&hub.Package{}, map[string]string{tc.annotation: "[null]"})
+			assert.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }

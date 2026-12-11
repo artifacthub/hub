@@ -402,3 +402,107 @@ func TestGetMetadataFilesOutsideRepository(t *testing.T) {
 		assert.Nil(t, md)
 	})
 }
+
+func TestEmptyAndNullInputs(t *testing.T) {
+	t.Parallel()
+
+	emptyContents := []struct {
+		name    string
+		content string
+	}{
+		{"empty", ""},
+		{"comment only", "# comment\n"},
+		{"null", "null\n"},
+	}
+
+	for _, tc := range emptyContents {
+		t.Run("manifest/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmpDir := t.TempDir()
+			require.NoError(t, os.CopyFS(tmpDir, os.DirFS("testdata/path5/test-operator")))
+			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "test-operator.package.yaml"), []byte(tc.content), 0o600))
+
+			md, err := GetMetadata(tests.OpenRoot(t, tmpDir), "0.1.0")
+			require.NoError(t, err)
+			require.NotNil(t, md)
+			assert.Equal(t, bundle, md.Format)
+			assert.Equal(t, "test-operator", md.Name)
+		})
+
+		t.Run("csv/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmpDir := t.TempDir()
+			require.NoError(t, os.CopyFS(tmpDir, os.DirFS("testdata/path4/test-operator")))
+			csvPath := filepath.Join(tmpDir, "0.1.0", "test-operator.v0.1.0.clusterserviceversion.yaml")
+			require.NoError(t, os.WriteFile(csvPath, []byte(tc.content), 0o600))
+
+			md, err := GetMetadata(tests.OpenRoot(t, tmpDir), "0.1.0")
+			assert.ErrorContains(t, err, "error unmarshaling csv file: empty content")
+			assert.Nil(t, md)
+		})
+
+		t.Run("bundle annotations/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmpDir := t.TempDir()
+			require.NoError(t, os.CopyFS(tmpDir, os.DirFS("testdata/path5/test-operator/0.1.0")))
+			annPath := filepath.Join(tmpDir, "metadata", "annotations.yaml")
+			require.NoError(t, os.WriteFile(annPath, []byte(tc.content), 0o600))
+
+			md, err := GetMetadata(tests.OpenRoot(t, tmpDir), ".")
+			assert.ErrorContains(t, err, "error unmarshaling annotations file: empty content")
+			assert.Nil(t, md)
+		})
+	}
+
+	t.Run("empty csv data and null relatedImages entry in getContainersImages", func(t *testing.T) {
+		t.Parallel()
+		md, err := GetMetadata(tests.OpenRoot(t, "testdata/path4/test-operator"), "0.1.0")
+		require.NoError(t, err)
+
+		images, err := getContainersImages(md.CSV, []byte(""))
+		require.NoError(t, err)
+		assert.Equal(t, []*hub.ContainerImage{{Image: "repo.url:latest"}}, images)
+
+		images, err = getContainersImages(md.CSV, []byte("spec:\n  relatedImages:\n  - null\n  - image: registry.io/img:1.0.0\n"))
+		require.NoError(t, err)
+		assert.Equal(t, []*hub.ContainerImage{
+			{Image: "repo.url:latest"},
+			{Image: "registry.io/img:1.0.0"},
+		}, images)
+	})
+
+	t.Run("null entries in alm-examples are filtered", func(t *testing.T) {
+		t.Parallel()
+		md, err := GetMetadata(tests.OpenRoot(t, "testdata/path4/test-operator"), "0.1.0")
+		require.NoError(t, err)
+		md.CSV.Annotations["alm-examples"] = `[null, {"apiVersion": "crds.com/v1", "kind": "Test"}]`
+
+		p, err := PreparePackage(&hub.Repository{}, md)
+		require.NoError(t, err)
+		assert.Equal(t, []interface{}{
+			map[string]interface{}{
+				"apiVersion": "crds.com/v1",
+				"kind":       "Test",
+			},
+		}, p.CRDsExamples)
+	})
+
+	for _, tc := range []struct {
+		name       string
+		annotation string
+		wantErr    string
+	}{
+		{"recommendations", recommendationsAnnotation, "invalid recommendations value"},
+		{"screenshots", screenshotsAnnotation, "invalid screenshots value"},
+	} {
+		t.Run("null entry in "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			md, err := GetMetadata(tests.OpenRoot(t, "testdata/path4/test-operator"), "0.1.0")
+			require.NoError(t, err)
+			md.CSV.Annotations[tc.annotation] = "[null]"
+
+			_, err = PreparePackage(&hub.Repository{}, md)
+			assert.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}

@@ -1254,6 +1254,28 @@ func TestEnrichPackageFromAnnotations(t *testing.T) {
 				},
 			},
 			map[string]string{
+				linksAnnotation: "[null]",
+			},
+			&hub.Package{
+				Links: []*hub.Link{
+					{
+						Name: "",
+						URL:  "https://link1.url",
+					},
+				},
+			},
+			"invalid links value",
+		},
+		{
+			&hub.Package{
+				Links: []*hub.Link{
+					{
+						Name: "",
+						URL:  "https://link1.url",
+					},
+				},
+			},
+			map[string]string{
 				linksAnnotation: `"{\"`,
 			},
 			&hub.Package{
@@ -1322,6 +1344,28 @@ func TestEnrichPackageFromAnnotations(t *testing.T) {
 				maintainersAnnotation: `"{\"`,
 			},
 			&hub.Package{},
+			"invalid maintainers value",
+		},
+		{
+			&hub.Package{
+				Maintainers: []*hub.Maintainer{
+					{
+						Name:  "user1",
+						Email: "user1@email.com",
+					},
+				},
+			},
+			map[string]string{
+				maintainersAnnotation: "[null]",
+			},
+			&hub.Package{
+				Maintainers: []*hub.Maintainer{
+					{
+						Name:  "user1",
+						Email: "user1@email.com",
+					},
+				},
+			},
 			"invalid maintainers value",
 		},
 		{
@@ -1502,6 +1546,14 @@ func TestEnrichPackageFromAnnotations(t *testing.T) {
 		{
 			&hub.Package{},
 			map[string]string{
+				recommendationsAnnotation: "[null]",
+			},
+			&hub.Package{},
+			"invalid recommendations value",
+		},
+		{
+			&hub.Package{},
+			map[string]string{
 				recommendationsAnnotation: `
 - url: https://artifacthub.io/packages/helm/artifact-hub/artifact-hub
 `,
@@ -1516,6 +1568,14 @@ func TestEnrichPackageFromAnnotations(t *testing.T) {
 			"",
 		},
 		// Screenshots
+		{
+			&hub.Package{},
+			map[string]string{
+				screenshotsAnnotation: "[null]",
+			},
+			&hub.Package{},
+			"invalid screenshots value",
+		},
 		{
 			&hub.Package{},
 			map[string]string{
@@ -1549,6 +1609,22 @@ func TestEnrichPackageFromAnnotations(t *testing.T) {
 		{
 			&hub.Package{},
 			map[string]string{
+				signKeyAnnotation: "",
+			},
+			&hub.Package{},
+			"sign key url not provided",
+		},
+		{
+			&hub.Package{},
+			map[string]string{
+				signKeyAnnotation: "null",
+			},
+			&hub.Package{},
+			"sign key url not provided",
+		},
+		{
+			&hub.Package{},
+			map[string]string{
 				signKeyAnnotation: `
 fingerprint: 0011223344
 `,
@@ -1576,6 +1652,15 @@ url: https://key.url
 		{
 			&hub.Package{},
 			map[string]string{
+				crdsAnnotation:         "[null]",
+				crdsExamplesAnnotation: "[null]",
+			},
+			&hub.Package{},
+			"2 errors occurred:\n\t* invalid annotation: invalid crds value\n\t* invalid annotation: invalid crdsExamples value\n\n",
+		},
+		{
+			&hub.Package{},
+			map[string]string{
 				signKeyAnnotation: `
 fingerprint: 0011223344
 `,
@@ -1598,6 +1683,42 @@ fingerprint: 0011223344
 			assert.Equal(t, tc.expectedPkg, tc.pkg)
 		})
 	}
+}
+
+func TestEnrichPackageFromChartNilEntries(t *testing.T) {
+	t.Parallel()
+
+	p := &hub.Package{}
+	chrt := &chart.Chart{
+		Metadata: &chart.Metadata{
+			Name:         "pkg1",
+			Dependencies: []*chart.Dependency{nil, {Name: "dep1", Version: "1.0.0"}},
+			Maintainers:  []*chart.Maintainer{nil, {Name: "user1", Email: "user1@email.com"}},
+		},
+	}
+	EnrichPackageFromChart(p, chrt)
+	assert.Len(t, p.Data[dependenciesKey], 1)
+	assert.Equal(t, []*hub.Maintainer{{Name: "user1", Email: "user1@email.com"}}, p.Maintainers)
+}
+
+func TestGetChartsNilEntries(t *testing.T) {
+	t.Parallel()
+
+	sw := source.NewTestsServicesWrapper()
+	il := &repo.HelmIndexLoaderMock{}
+	r := &hub.Repository{URL: "https://example.com"}
+	valid := &helmrepo.ChartVersion{Metadata: &chart.Metadata{Name: "pkg1", Version: "1.0.0"}}
+	il.On("LoadIndex", r).Return(&helmrepo.IndexFile{
+		Entries: map[string]helmrepo.ChartVersions{
+			"pkg1": {nil, &helmrepo.ChartVersion{Metadata: nil}, valid},
+		},
+	}, "digest", nil)
+
+	s := NewTrackerSource(&hub.TrackerSourceInput{Repository: r, Svc: sw.Svc}, withIndexLoader(il))
+	charts, err := s.getCharts()
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]*helmrepo.ChartVersion{"pkg1": {valid}}, charts)
+	il.AssertExpectations(t)
 }
 
 func withIndexLoader(il hub.HelmIndexLoader) func(s *TrackerSource) {
