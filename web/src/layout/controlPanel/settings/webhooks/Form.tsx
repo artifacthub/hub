@@ -376,7 +376,8 @@ const WebhookForm = (props: Props) => {
             </label>
             <div className="form-text text-muted mb-2 mt-0">
               If you provide a secret, we'll send it to you in the <span className="fw-bold">X-ArtifactHub-Secret</span>{' '}
-              header on each request. This will allow you to validate that the request comes from ArtifactHub.
+              header on each request. This will allow you to validate that the request comes from ArtifactHub. The
+              secret is not sent again if your endpoint redirects the request to a different host, port or scheme.
             </div>
             <div className="d-flex">
               <div className="col-md-8">

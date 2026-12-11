@@ -157,7 +157,7 @@ func (h *Handlers) TriggerTest(w http.ResponseWriter, r *http.Request) {
 		contentType = notification.DefaultPayloadContentType
 	}
 	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("X-ArtifactHub-Secret", wh.Secret)
+	req.Header.Set(hub.WebhookSecretHeader, wh.Secret)
 	resp, err := h.hc.Do(req)
 	if err != nil {
 		err = fmt.Errorf("error doing request: %w", err)
