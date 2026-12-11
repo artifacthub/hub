@@ -20,12 +20,12 @@ select is(
     'Returned image id should be registered'
 ) from image where original_hash = 'image1Hash'::bytea;
 select results_eq(
-    'select original_hash from image',
+    'select original_hash from image order by original_hash',
     $$ values ('image1Hash'::bytea) $$,
     'image1 parent image should be registered'
 );
 select results_eq(
-    'select version, data from image_version',
+    'select version, data from image_version order by data',
     $$ values ('2x', 'image12xData'::bytea) $$,
     'image1 version 2x should be registered'
 );
@@ -38,7 +38,7 @@ select lives_ok(
     'Registering again image1 2x with different data is ok, it will be a noop'
 );
 select results_eq(
-    'select version, data from image_version',
+    'select version, data from image_version order by data',
     $$ values ('2x', 'image12xData'::bytea) $$,
     'image1 version 2x has not changed after the previous insert operation'
 );
@@ -48,12 +48,12 @@ select register_image('image1Hash'::bytea, '4x', 'image14xData'::bytea);
 
 -- Check new version was registered
 select results_eq(
-    'select original_hash from image',
+    'select original_hash from image order by original_hash',
     $$ values ('image1Hash'::bytea) $$,
     'image1 should be the only parent image registered'
 );
 select results_eq(
-    'select version, data from image_version',
+    'select version, data from image_version order by data',
     $$ values
         ('2x', 'image12xData'::bytea),
         ('4x', 'image14xData'::bytea)
@@ -66,7 +66,7 @@ select register_image('image2Hash'::bytea, '3x', 'image23xData'::bytea);
 
 -- Check new image was registered
 select results_eq(
-    'select original_hash from image',
+    'select original_hash from image order by original_hash',
     $$ values
         ('image1Hash'::bytea),
         ('image2Hash'::bytea)
@@ -74,7 +74,7 @@ select results_eq(
     'Two parent images expected now, image1 and image2'
 );
 select results_eq(
-    'select version, data from image_version',
+    'select version, data from image_version order by data',
     $$ values
         ('2x', 'image12xData'::bytea),
         ('4x', 'image14xData'::bytea),

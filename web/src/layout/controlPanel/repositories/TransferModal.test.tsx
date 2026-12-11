@@ -193,6 +193,37 @@ describe('Transfer Repository Modal - packages section', () => {
         });
       });
 
+      it('from org to myself after selecting an organization', async () => {
+        const mockOrganizations = getMockOrganizations('5');
+        vi.mocked(API).getAllUserOrganizations.mockResolvedValue(mockOrganizations);
+        vi.mocked(API).transferRepository.mockResolvedValue(null);
+
+        render(
+          <AppCtx.Provider value={{ ctx: mockWithSelectedOrgCtx, dispatch: jest.fn() }}>
+            <TransferModal {...defaultProps} />
+          </AppCtx.Provider>
+        );
+
+        await waitFor(() => {
+          expect(API.getAllUserOrganizations).toHaveBeenCalledTimes(1);
+        });
+
+        await userEvent.click(await screen.findByText('Transfer to organization'));
+        const select = await screen.findByRole('combobox', { name: 'org-select' });
+        await userEvent.selectOptions(select, mockOrganizations[2].name);
+        await userEvent.click(screen.getByText('Transfer to my user'));
+        await userEvent.click(screen.getByRole('button', { name: 'Transfer repository' }));
+
+        await waitFor(() => {
+          expect(API.transferRepository).toHaveBeenCalledTimes(1);
+          expect(API.transferRepository).toHaveBeenCalledWith({
+            repositoryName: 'repoTest',
+            fromOrgName: 'orgTest',
+            toOrgName: undefined,
+          });
+        });
+      });
+
       it('from org to org', async () => {
         const mockOrganizations = getMockOrganizations('5');
         vi.mocked(API).getAllUserOrganizations.mockResolvedValue(mockOrganizations);

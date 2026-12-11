@@ -18,6 +18,7 @@ import (
 	"github.com/artifacthub/hub/internal/handlers/user"
 	"github.com/artifacthub/hub/internal/hub"
 	ahpkg "github.com/artifacthub/hub/internal/pkg"
+	"github.com/artifacthub/hub/internal/repo"
 	"github.com/artifacthub/hub/internal/tracker/source/helm"
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/feeds"
@@ -692,19 +693,22 @@ func (h *Handlers) getChartArchive(ctx context.Context, packageID, version strin
 	}
 
 	// Download chart package from remote source
+	u, err := url.Parse(p.ContentURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid content url: %w", err)
+	}
 	var username, password string
 	if p.Repository.Private {
-		// Get credentials if the repository is private
-		repo, err := h.repoManager.GetByID(ctx, p.Repository.RepositoryID, true)
+		// Get credentials if the repository is private. They are only used
+		// when the chart is located in the same origin as the repository
+		r, err := h.repoManager.GetByID(ctx, p.Repository.RepositoryID, true)
 		if err != nil {
 			return nil, err
 		}
-		username = repo.AuthUser
-		password = repo.AuthPass
+		username, password = repo.CredentialsFor(r, u)
 	}
 	// No logger is provided: archives close to the size limit are reported by
 	// the tracker, and here anyone could trigger that warning repeatedly
-	u, _ := url.Parse(p.ContentURL)
 	chrt, err := helm.LoadChartArchive(
 		ctx,
 		u,

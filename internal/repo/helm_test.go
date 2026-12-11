@@ -118,6 +118,28 @@ func TestHelmIndexLoaderLoadIndex(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("credentials not sent when redirected to a different origin", func(t *testing.T) {
+		t.Parallel()
+
+		// Both servers listen on the same host using different ports
+		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _, ok := r.BasicAuth()
+			assert.False(t, ok)
+			_, _ = w.Write(index)
+		}))
+		t.Cleanup(other.Close)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _, ok := r.BasicAuth()
+			assert.True(t, ok)
+			http.Redirect(w, r, other.URL+"/index.yaml", http.StatusFound)
+		}))
+		t.Cleanup(ts.Close)
+
+		l := &HelmIndexLoader{}
+		_, _, err := l.LoadIndex(&hub.Repository{Name: "repo1", URL: ts.URL, AuthUser: "user", AuthPass: "pass"})
+		require.NoError(t, err)
+	})
+
 	t.Run("credentials not sent when incomplete", func(t *testing.T) {
 		t.Parallel()
 

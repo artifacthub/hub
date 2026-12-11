@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -2781,6 +2782,54 @@ func TestUpdate(t *testing.T) {
 				l.AssertExpectations(t)
 			})
 		}
+	})
+}
+
+func TestCredentialsFor(t *testing.T) {
+	testCases := []struct {
+		desc                string
+		repoURL             string
+		targetURL           string
+		credentialsReturned bool
+	}{
+		{"same origin", "https://repo.url/charts", "https://repo.url/charts/pkg1-1.0.0.tgz", true},
+		{"same origin (oci)", "oci://registry/namespace/pkg1", "oci://registry/namespace/pkg1:1.0.0", true},
+		{"different host", "https://repo.url/charts", "https://other.url/charts/pkg1-1.0.0.tgz", false},
+		{"different port", "https://repo.url/charts", "https://repo.url:8443/charts/pkg1-1.0.0.tgz", false},
+		{"different scheme", "https://repo.url/charts", "http://repo.url/charts/pkg1-1.0.0.tgz", false},
+		{"invalid repository url", ":::///", "https://repo.url/charts/pkg1-1.0.0.tgz", false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			r := &hub.Repository{
+				URL:      tc.repoURL,
+				AuthUser: "user",
+				AuthPass: "pass",
+			}
+			targetURL, err := url.Parse(tc.targetURL)
+			require.NoError(t, err)
+
+			username, password := CredentialsFor(r, targetURL)
+			if tc.credentialsReturned {
+				assert.Equal(t, "user", username)
+				assert.Equal(t, "pass", password)
+			} else {
+				assert.Empty(t, username)
+				assert.Empty(t, password)
+			}
+		})
+	}
+
+	t.Run("no target url", func(t *testing.T) {
+		t.Parallel()
+		username, password := CredentialsFor(&hub.Repository{
+			URL:      "https://repo.url/charts",
+			AuthUser: "user",
+			AuthPass: "pass",
+		}, nil)
+		assert.Empty(t, username)
+		assert.Empty(t, password)
 	})
 }
 

@@ -8,8 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -18,6 +22,11 @@ import (
 // HTTPClientDefaultTimeout represents the default timeout used for http
 // clients.
 const HTTPClientDefaultTimeout = 10 * time.Second
+
+// maxRedirects is the maximum number of redirects followed by the http clients
+// using CheckRedirect. It matches the limit applied by default by the standard
+// library.
+const maxRedirects = 10
 
 // defaultDialTimeout and defaultDialKeepAlive match the dialer settings of the
 // process-wide default transports.
@@ -114,7 +123,8 @@ func SetupHTTPClient(restricted bool, timeout time.Duration) hub.HTTPClient {
 		return setupRestrictedHTTPClient(timeout)
 	}
 	return &http.Client{
-		Timeout: timeout,
+		CheckRedirect: CheckRedirect,
+		Timeout:       timeout,
 	}
 }
 
@@ -140,8 +150,80 @@ func setupRestrictedHTTPClient(timeout time.Duration) hub.HTTPClient {
 		TLSHandshakeTimeout:   timeout,
 	}
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: transport,
+		CheckRedirect: CheckRedirect,
+		Timeout:       timeout,
+		Transport:     transport,
+	}
+}
+
+// CheckRedirect is a redirect policy for http clients that removes the
+// Authorization header set in the original request once a redirect leaves its
+// origin, so that credentials are not sent to a location they were not
+// provided for. The standard library keeps that header when redirecting to
+// the same host or any of its subdomains, regardless of the scheme and port
+// used.
+func CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	leftOrigin := func(r *http.Request) bool {
+		return !SameOrigin(via[0].URL, r.URL)
+	}
+	if leftOrigin(req) || slices.ContainsFunc(via, leftOrigin) {
+		req.Header.Del("Authorization")
+	}
+	return nil
+}
+
+// SameOrigin checks if the urls provided have the same scheme, host and port.
+// Urls that do not have a scheme or a host do not have an origin, so they are
+// never considered to be in the same one.
+func SameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil || a.Scheme == "" || a.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		sameHostname(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+// sameHostname checks if the hostnames provided are the same one. The
+// comparison is only case insensitive for hostnames made of ascii characters,
+// as the case mapping of other ones may not match the one applied when the
+// name is resolved. IPv6 zones are case sensitive as well.
+func sameHostname(a, b string) bool {
+	if a == b {
+		return true
+	}
+	isASCIIName := func(hostname string) bool {
+		for i := 0; i < len(hostname); i++ {
+			if hostname[i] >= utf8.RuneSelf || hostname[i] == '%' {
+				return false
+			}
+		}
+		return true
+	}
+	return isASCIIName(a) && isASCIIName(b) && strings.EqualFold(a, b)
+}
+
+// effectivePort returns the port of the url provided, falling back to the
+// default one for its scheme when it is not set. Only http and https have a
+// default port: other schemes, like oci, must use the same explicit port (or
+// none) to be considered to be in the same origin.
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
 	}
 }
 

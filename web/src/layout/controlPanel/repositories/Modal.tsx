@@ -201,7 +201,7 @@ const RepositoryModal = (props: Props) => {
           displayName: formData.get('displayName') as string,
           disabled: isDisabled,
           scannerDisabled: isScannerDisabled,
-          authUser: keepStored && selectedKind === RepositoryKind.Helm ? '=' : authUser,
+          authUser: keepStored ? '=' : authUser,
           authPass: keepStored ? '=' : authPass,
         };
 

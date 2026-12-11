@@ -90,6 +90,8 @@ Artifact Hub supports adding private repositories. By default this feature is di
 
 The credentials stored for a repository cannot be viewed, but they can be replaced or removed from the update repository modal. They are bound to the repository url they were provided for: when the url of a private repository is changed, its credentials must be provided again. In addition to this, when the [ownership of a private repository is claimed](#ownership-claim), the credentials stored for it are removed, so the new owner will need to provide their own before the repository can be processed again.
 
+In Helm charts repositories served over http, credentials are only sent to urls that use the same scheme, host and port as the repository url. This means that charts listed in the index file using an absolute url that points to a different location will be fetched without the credentials of the repository. Similarly, when files are downloaded over http, credentials are not forwarded once a redirect leaves the location of the repository. Requests to git repositories and OCI registries are made by their own clients, which apply their own rules.
+
 *Please note that this feature is not enabled in `artifacthub.io`.*
 
 ## Repository files
