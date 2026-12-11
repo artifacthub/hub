@@ -88,6 +88,8 @@ Once the repository metadata file has been set up, you can proceed from the Arti
 
 Artifact Hub supports adding private repositories. By default this feature is disabled, but you can enable it in your own Artifact Hub deployment setting the `hub.server.allowPrivateRepositories` configuration setting to `true`. When enabled, you'll be allowed to add the authentication credentials for the repository in the add/update repository modal in the control panel. Credentials are not exposed in the Artifact Hub UI, so users will need to get them separately. The installation instructions modal will display a warning to users when the package displayed belongs to a private repository.
 
+The credentials stored for a repository cannot be viewed, but they can be replaced or removed from the update repository modal. They are bound to the repository url they were provided for: when the url of a private repository is changed, its credentials must be provided again. In addition to this, when the [ownership of a private repository is claimed](#ownership-claim), the credentials stored for it are removed, so the new owner will need to provide their own before the repository can be processed again.
+
 *Please note that this feature is not enabled in `artifacthub.io`.*
 
 ## Repository files

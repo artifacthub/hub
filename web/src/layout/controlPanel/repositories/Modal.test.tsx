@@ -972,6 +972,272 @@ describe('Repository Modal - repositories section', () => {
 
           await waitFor(() => expect(onSuccessMock).toHaveBeenCalledTimes(1));
         });
+
+        describe('when the url is changed', () => {
+          const keptCredentialsText =
+            /This repository is private and has some credentials set\. Current credentials cannot be viewed, but you can/;
+          const credentialsRequiredText =
+            /This repository is private and its url has been changed, so its credentials must be provided again/;
+
+          beforeEach(() => {
+            Object.defineProperty(document, 'querySelector', {
+              value: () => ({
+                getAttribute: () => 'true',
+              }),
+              writable: true,
+            });
+
+            // The new url is not used by any other repository
+            vi.mocked(API).checkAvailability.mockResolvedValue(false);
+            vi.mocked(API).updateRepository.mockResolvedValue(null);
+          });
+
+          it('asks for the credentials again and sends the ones provided', async () => {
+            render(<Modal {...defaultProps} repository={{ ...repoMock, private: true }} />);
+
+            expect(screen.getByText(keptCredentialsText)).toBeInTheDocument();
+            expect(screen.queryByTestId('authPassInput')).toBeNull();
+
+            await userEvent.type(screen.getByRole('textbox', { name: /Url/ }), '/other');
+
+            expect(screen.queryByText(keptCredentialsText)).toBeNull();
+            expect(screen.getByText(credentialsRequiredText)).toBeInTheDocument();
+
+            await userEvent.type(screen.getByTestId('authUserInput'), 'new-user');
+            await userEvent.type(screen.getByTestId('authPassInput'), 'new-pass');
+            await userEvent.click(screen.getByRole('button', { name: 'Update repository' }));
+
+            await waitFor(() => {
+              expect(API.updateRepository).toHaveBeenCalledTimes(1);
+              expect(API.updateRepository).toHaveBeenCalledWith(
+                {
+                  ...repoMock,
+                  url: 'http://test.repo/other',
+                  authUser: 'new-user',
+                  authPass: 'new-pass',
+                },
+                undefined
+              );
+            });
+          });
+
+          it('does not keep the credentials stored when none are provided', async () => {
+            render(<Modal {...defaultProps} repository={{ ...repoMock, private: true }} />);
+
+            await userEvent.type(screen.getByRole('textbox', { name: /Url/ }), '/other');
+            await userEvent.click(screen.getByRole('button', { name: 'Update repository' }));
+
+            await waitFor(() => {
+              expect(API.updateRepository).toHaveBeenCalledTimes(1);
+              expect(API.updateRepository).toHaveBeenCalledWith(
+                {
+                  ...repoMock,
+                  url: 'http://test.repo/other',
+                  authUser: null,
+                  authPass: null,
+                },
+                undefined
+              );
+            });
+          });
+
+          it('asks for the authentication token again in git based repositories', async () => {
+            render(<Modal {...defaultProps} repository={{ ...repoMock1, private: true }} />);
+
+            await userEvent.type(screen.getByRole('textbox', { name: /Url/ }), '/path');
+
+            expect(screen.getByText(credentialsRequiredText)).toBeInTheDocument();
+            expect(screen.getByText('Authentication token')).toBeInTheDocument();
+
+            await userEvent.type(screen.getByTestId('authPassInput'), 'new-token');
+            await userEvent.click(screen.getByRole('button', { name: 'Update repository' }));
+
+            await waitFor(() => {
+              expect(API.updateRepository).toHaveBeenCalledTimes(1);
+              expect(API.updateRepository).toHaveBeenCalledWith(
+                {
+                  ...repoMock1,
+                  url: 'https://github.com/repo/test/path',
+                  authUser: null,
+                  authPass: 'new-token',
+                },
+                undefined
+              );
+            });
+          });
+
+          it('sends the credentials provided even if the original url is restored', async () => {
+            render(<Modal {...defaultProps} repository={{ ...repoMock, private: true }} />);
+
+            const urlInput = screen.getByRole('textbox', { name: /Url/ });
+            await userEvent.type(urlInput, '/');
+            await userEvent.type(screen.getByTestId('authUserInput'), 'new-user');
+            await userEvent.type(screen.getByTestId('authPassInput'), 'new-pass');
+            await userEvent.type(urlInput, '{backspace}');
+
+            expect(screen.queryByText(keptCredentialsText)).toBeNull();
+            expect(screen.getByTestId('authUserInput')).toHaveValue('new-user');
+
+            // The fields are still displayed while the credentials are edited
+            await userEvent.clear(screen.getByTestId('authUserInput'));
+            await userEvent.clear(screen.getByTestId('authPassInput'));
+            expect(screen.queryByText(keptCredentialsText)).toBeNull();
+            await userEvent.type(screen.getByTestId('authUserInput'), 'new-user');
+            await userEvent.type(screen.getByTestId('authPassInput'), 'new-pass');
+
+            await userEvent.click(screen.getByRole('button', { name: 'Update repository' }));
+
+            await waitFor(() => {
+              expect(API.updateRepository).toHaveBeenCalledTimes(1);
+              expect(API.updateRepository).toHaveBeenCalledWith(
+                {
+                  ...repoMock,
+                  authUser: 'new-user',
+                  authPass: 'new-pass',
+                },
+                undefined
+              );
+            });
+          });
+
+          it('keeps the credentials stored when the ones entered are removed and the original url is restored', async () => {
+            render(<Modal {...defaultProps} repository={{ ...repoMock, private: true }} />);
+
+            const urlInput = screen.getByRole('textbox', { name: /Url/ });
+            await userEvent.type(urlInput, '/');
+            await userEvent.type(screen.getByTestId('authPassInput'), 'p');
+            await userEvent.type(screen.getByTestId('authPassInput'), '{backspace}');
+            await userEvent.type(urlInput, '{backspace}');
+
+            expect(screen.getByText(keptCredentialsText)).toBeInTheDocument();
+
+            await userEvent.click(screen.getByRole('button', { name: 'Update repository' }));
+
+            await waitFor(() => {
+              expect(API.updateRepository).toHaveBeenCalledTimes(1);
+              expect(API.updateRepository).toHaveBeenCalledWith(
+                {
+                  ...repoMock,
+                  authUser: '=',
+                  authPass: '=',
+                },
+                undefined
+              );
+            });
+          });
+
+          it('sends the credentials provided when they were reset before changing the url', async () => {
+            render(<Modal {...defaultProps} repository={{ ...repoMock, private: true }} />);
+
+            await userEvent.click(screen.getByRole('button', { name: 'Reset credentials' }));
+            await userEvent.type(screen.getByRole('textbox', { name: /Url/ }), '/other');
+            await userEvent.type(screen.getByTestId('authUserInput'), 'new-user');
+            await userEvent.type(screen.getByTestId('authPassInput'), 'new-pass');
+            await userEvent.click(screen.getByRole('button', { name: 'Update repository' }));
+
+            await waitFor(() => {
+              expect(API.updateRepository).toHaveBeenCalledTimes(1);
+              expect(API.updateRepository).toHaveBeenCalledWith(
+                {
+                  ...repoMock,
+                  url: 'http://test.repo/other',
+                  authUser: 'new-user',
+                  authPass: 'new-pass',
+                },
+                undefined
+              );
+            });
+          });
+
+          it('keeps the url changed and asks for the credentials after the disable confirmation', async () => {
+            render(<Modal {...defaultProps} repository={{ ...repoMock, private: true }} />);
+
+            await userEvent.type(screen.getByRole('textbox', { name: /Url/ }), '/other');
+            await userEvent.type(screen.getByTestId('authUserInput'), 'new-user');
+            await userEvent.type(screen.getByTestId('authPassInput'), 'new-pass');
+
+            // The form is not rendered while the confirmation is displayed
+            await userEvent.click(screen.getByRole('switch', { name: 'Disabled' }));
+            await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+
+            expect(await screen.findByRole('textbox', { name: /Url/ })).toHaveValue('http://test.repo/other');
+            expect(screen.getByText(credentialsRequiredText)).toBeInTheDocument();
+            expect(screen.getByTestId('authUserInput')).toHaveValue('new-user');
+
+            await userEvent.click(screen.getByRole('button', { name: 'Update repository' }));
+
+            await waitFor(() => {
+              expect(API.updateRepository).toHaveBeenCalledTimes(1);
+              expect(API.updateRepository).toHaveBeenCalledWith(
+                {
+                  ...repoMock,
+                  url: 'http://test.repo/other',
+                  authUser: 'new-user',
+                  authPass: 'new-pass',
+                },
+                undefined
+              );
+            });
+          });
+
+          it('keeps the credentials stored when private repositories are not allowed', async () => {
+            Object.defineProperty(document, 'querySelector', {
+              value: () => ({
+                getAttribute: () => 'false',
+              }),
+              writable: true,
+            });
+
+            render(<Modal {...defaultProps} repository={{ ...repoMock, private: true }} />);
+
+            await userEvent.type(screen.getByRole('textbox', { name: /Url/ }), '/other');
+
+            // Credentials cannot be edited, so they are not asked for
+            expect(screen.queryByText(credentialsRequiredText)).toBeNull();
+            expect(screen.queryByTestId('authPassInput')).toBeNull();
+
+            await userEvent.click(screen.getByRole('button', { name: 'Update repository' }));
+
+            await waitFor(() => {
+              expect(API.updateRepository).toHaveBeenCalledTimes(1);
+              expect(API.updateRepository).toHaveBeenCalledWith(
+                {
+                  ...repoMock,
+                  url: 'http://test.repo/other',
+                  authUser: '=',
+                  authPass: '=',
+                },
+                undefined
+              );
+            });
+          });
+
+          it('keeps the credentials stored when the original url is restored', async () => {
+            render(<Modal {...defaultProps} repository={{ ...repoMock, private: true }} />);
+
+            const urlInput = screen.getByRole('textbox', { name: /Url/ });
+            await userEvent.type(urlInput, '/');
+            expect(screen.getByText(credentialsRequiredText)).toBeInTheDocument();
+
+            await userEvent.type(urlInput, '{backspace}');
+            expect(screen.queryByText(credentialsRequiredText)).toBeNull();
+            expect(screen.getByText(keptCredentialsText)).toBeInTheDocument();
+
+            await userEvent.click(screen.getByRole('button', { name: 'Update repository' }));
+
+            await waitFor(() => {
+              expect(API.updateRepository).toHaveBeenCalledTimes(1);
+              expect(API.updateRepository).toHaveBeenCalledWith(
+                {
+                  ...repoMock,
+                  authUser: '=',
+                  authPass: '=',
+                },
+                undefined
+              );
+            });
+          });
+        });
       });
     });
   });

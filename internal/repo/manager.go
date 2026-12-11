@@ -46,6 +46,7 @@ const (
 	transferRepoDBQ           = `select transfer_repository($1::text, $2::uuid, $3::text, $4::boolean)`
 	updateRepoDBQ             = `select update_repository($1::uuid, $2::jsonb)`
 	updateRepoDigestDBQ       = `update repository set digest = $2 where repository_id = $1`
+	userHasAccessToRepoDBQ    = `select user_has_access_to_repository($1::uuid, $2::text)`
 )
 
 const (
@@ -55,6 +56,10 @@ const (
 
 	artifacthubTag        = "artifacthub.io"
 	maxContainerImageTags = 10
+
+	// keepCredentialsValue is the value used in the credentials fields of a
+	// repository update to keep the ones stored, which are never exposed.
+	keepCredentialsValue = "="
 
 	// claimOwnershipCloneTimeout is the maximum time allowed to clone a
 	// repository when its ownership is claimed.
@@ -68,6 +73,15 @@ const (
 var (
 	// repositoryNameRE is a regexp used to validate a repository name.
 	repositoryNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+	// ErrCredentialsRequired indicates that the credentials stored for a
+	// repository cannot be kept because its url is being changed.
+	ErrCredentialsRequired = errors.New("credentials must be provided again when the url is changed")
+
+	// errCredentialsRequiredDB represents the error returned from the database
+	// when the credentials stored for a repository cannot be kept because its
+	// url is being changed.
+	errCredentialsRequiredDB = errors.New("ERROR: stored credentials cannot be kept when the url changes (SQLSTATE P0001)")
 
 	// ErrInvalidMetadata indicates that the repository metadata is not valid.
 	ErrInvalidMetadata = errors.New("invalid metadata")
@@ -820,7 +834,9 @@ func (m *Manager) Transfer(ctx context.Context, repoName, orgName string, owners
 	return err
 }
 
-// Update updates the provided repository in the database.
+// Update updates the provided repository in the database. The credentials
+// stored can be kept by using keepCredentialsValue in their fields, as long as
+// the url of the repository is not changed.
 func (m *Manager) Update(ctx context.Context, r *hub.Repository) error {
 	userID := ctx.Value(hub.UserIDKey).(string)
 
@@ -828,20 +844,22 @@ func (m *Manager) Update(ctx context.Context, r *hub.Repository) error {
 	if r.Name == "" {
 		return fmt.Errorf("%w: %s", hub.ErrInvalidInput, "name not provided")
 	}
-	if err := m.validateURL(r); err != nil {
-		return fmt.Errorf("%w: %w", hub.ErrInvalidInput, err)
-	}
 	if err := m.validateCredentials(r); err != nil {
 		return fmt.Errorf("%w: %w", hub.ErrInvalidInput, err)
 	}
-	if err := validateData(r); err != nil {
-		return fmt.Errorf("%w: %w", hub.ErrInvalidInput, err)
-	}
 
-	// Authorize action if the repository is owned by an organization
+	// Check the user owns the repository or belongs to the organization which
+	// owns it, authorizing the action in the latter case
 	rBefore, err := m.GetByName(ctx, r.Name, false)
 	if err != nil {
 		return err
+	}
+	var hasAccess bool
+	if err := m.db.QueryRow(ctx, userHasAccessToRepoDBQ, userID, r.Name).Scan(&hasAccess); err != nil {
+		return err
+	}
+	if !hasAccess {
+		return hub.ErrInsufficientPrivilege
 	}
 	if rBefore.OrganizationName != "" {
 		if err := m.az.Authorize(ctx, &hub.AuthorizeInput{
@@ -853,20 +871,62 @@ func (m *Manager) Update(ctx context.Context, r *hub.Repository) error {
 		}
 	}
 
+	// Validate url and data. The stored kind is used as the kind cannot be
+	// updated, as well as the stored credentials when they are kept, which
+	// are only loaded in that case
+	rToValidate := *r
+	rToValidate.Kind = rBefore.Kind
+	if r.AuthUser == keepCredentialsValue || r.AuthPass == keepCredentialsValue {
+		rBeforeWithCredentials, err := m.GetByName(ctx, r.Name, true)
+		if err != nil {
+			return err
+		}
+		if err := useStoredCredentials(&rToValidate, rBeforeWithCredentials); err != nil {
+			return fmt.Errorf("%w: %w", hub.ErrInvalidInput, err)
+		}
+	}
+	if err := m.validateURL(&rToValidate); err != nil {
+		return fmt.Errorf("%w: %w", hub.ErrInvalidInput, err)
+	}
+	if err := validateData(&rToValidate); err != nil {
+		return fmt.Errorf("%w: %w", hub.ErrInvalidInput, err)
+	}
+
 	// OLM repositories already using an oci url can keep it, so that other
-	// fields can still be edited, but no new oci url can be set on them. The
-	// stored kind is used as the kind cannot be updated.
-	if r.URL != rBefore.URL && IsOLMOCI(&hub.Repository{Kind: rBefore.Kind, URL: r.URL}) {
+	// fields can still be edited, but no new oci url can be set on them
+	if r.URL != rBefore.URL && IsOLMOCI(&rToValidate) {
 		return fmt.Errorf("%w: %w", hub.ErrInvalidInput, ErrOLMOCINotSupported)
 	}
 
 	// Update repository in database
 	rJSON, _ := json.Marshal(r)
 	_, err = m.db.Exec(ctx, updateRepoDBQ, userID, rJSON)
-	if err != nil && err.Error() == util.ErrDBInsufficientPrivilege.Error() {
-		return hub.ErrInsufficientPrivilege
+	if err != nil {
+		switch err.Error() {
+		case util.ErrDBInsufficientPrivilege.Error():
+			return hub.ErrInsufficientPrivilege
+		case errCredentialsRequiredDB.Error():
+			return fmt.Errorf("%w: %w", hub.ErrInvalidInput, ErrCredentialsRequired)
+		}
 	}
 	return err
+}
+
+// useStoredCredentials replaces the credentials fields set to
+// keepCredentialsValue in the repository provided with the ones stored. This
+// is only allowed if the url has not been changed, as otherwise the stored
+// credentials would be sent to a location they were not provided for.
+func useStoredCredentials(r, stored *hub.Repository) error {
+	if r.URL != stored.URL {
+		return ErrCredentialsRequired
+	}
+	if r.AuthUser == keepCredentialsValue {
+		r.AuthUser = stored.AuthUser
+	}
+	if r.AuthPass == keepCredentialsValue {
+		r.AuthPass = stored.AuthPass
+	}
+	return nil
 }
 
 // UpdateDigest updates the digest of the provided repository in the database.
