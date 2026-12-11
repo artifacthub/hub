@@ -483,6 +483,11 @@ func TestClaimOwnership(t *testing.T) {
 	userIDP := &userID
 	org := "org1"
 	orgP := &org
+	addToOrg := hub.AuthorizeInput{
+		OrganizationName: org,
+		UserID:           userID,
+		Action:           hub.AddOrganizationRepository,
+	}
 	helmRepoJSON := []byte(`{"kind": 0, "url": "http://repo.url"}`)
 	opaRepoJSON := []byte(`{"kind": 2, "url": "http://repo.url"}`)
 	olmRepoJSON := []byte(`{"kind": 3, "url": "oci://repo.url"}`)
@@ -672,6 +677,28 @@ func TestClaimOwnership(t *testing.T) {
 		hc.AssertExpectations(t)
 	})
 
+	t.Run("ownership claim failed: not allowed to add repositories to organization", func(t *testing.T) {
+		t.Parallel()
+		db := &tests.DBMock{}
+		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", true).Return(helmRepoJSON, nil)
+		db.On("QueryRow", ctx, getUserEmailDBQ, userID).Return("owner1@email.com", nil)
+		mdFile, _ := os.Open("testdata/artifacthub-repo.yml")
+		hc := &tests.HTTPClientMock{}
+		hc.On("Do", mdYmlReq).Return(&http.Response{
+			Body:       mdFile,
+			StatusCode: http.StatusOK,
+		}, nil)
+		az := &authz.AuthorizerMock{}
+		az.On("Authorize", ctx, &addToOrg).Return(hub.ErrInsufficientPrivilege)
+		m := NewManager(cfg, db, az, hc)
+
+		err := m.ClaimOwnership(ctx, "repo1", org)
+		assert.Equal(t, hub.ErrInsufficientPrivilege, err)
+		db.AssertExpectations(t)
+		hc.AssertExpectations(t)
+		az.AssertExpectations(t)
+	})
+
 	t.Run("ownership claim failed: olm oci repo", func(t *testing.T) {
 		t.Parallel()
 		db := &tests.DBMock{}
@@ -684,23 +711,52 @@ func TestClaimOwnership(t *testing.T) {
 	})
 
 	t.Run("ownership claim succeeded (helm)", func(t *testing.T) {
-		t.Parallel()
-		db := &tests.DBMock{}
-		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", true).Return(helmRepoJSON, nil)
-		db.On("QueryRow", ctx, getUserEmailDBQ, userID).Return("owner1@email.com", nil)
-		db.On("Exec", ctx, transferRepoDBQ, "repo1", userIDP, orgP, true).Return(nil)
-		mdFile, _ := os.Open("testdata/artifacthub-repo.yml")
-		hc := &tests.HTTPClientMock{}
-		hc.On("Do", mdYmlReq).Return(&http.Response{
-			Body:       mdFile,
-			StatusCode: http.StatusOK,
-		}, nil)
-		m := NewManager(cfg, db, nil, hc)
+		testCases := []struct {
+			desc           string
+			destOrgName    string
+			authorizations []hub.AuthorizeInput
+		}{
+			{
+				"organization as destination",
+				org,
+				[]hub.AuthorizeInput{addToOrg},
+			},
+			{
+				"user as destination",
+				"",
+				nil,
+			},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				t.Parallel()
+				var destOrgP *string
+				if tc.destOrgName != "" {
+					destOrgP = &tc.destOrgName
+				}
+				db := &tests.DBMock{}
+				db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", true).Return(helmRepoJSON, nil)
+				db.On("QueryRow", ctx, getUserEmailDBQ, userID).Return("owner1@email.com", nil)
+				db.On("Exec", ctx, transferRepoDBQ, "repo1", userIDP, destOrgP, true).Return(nil)
+				mdFile, _ := os.Open("testdata/artifacthub-repo.yml")
+				hc := &tests.HTTPClientMock{}
+				hc.On("Do", mdYmlReq).Return(&http.Response{
+					Body:       mdFile,
+					StatusCode: http.StatusOK,
+				}, nil)
+				az := &authz.AuthorizerMock{}
+				for _, input := range tc.authorizations {
+					az.On("Authorize", ctx, &input).Return(nil)
+				}
+				m := NewManager(cfg, db, az, hc)
 
-		err := m.ClaimOwnership(ctx, "repo1", org)
-		assert.Nil(t, err)
-		db.AssertExpectations(t)
-		hc.AssertExpectations(t)
+				err := m.ClaimOwnership(ctx, "repo1", tc.destOrgName)
+				assert.Nil(t, err)
+				db.AssertExpectations(t)
+				hc.AssertExpectations(t)
+				az.AssertExpectations(t)
+			})
+		}
 	})
 
 	t.Run("ownership claim failed (opa): error cloning repository", func(t *testing.T) {
@@ -728,12 +784,15 @@ func TestClaimOwnership(t *testing.T) {
 		var r *hub.Repository
 		_ = json.Unmarshal(opaRepoJSON, &r)
 		rc.On("CloneRepository", ctxWithDeadline, r).Return(".", "testdata", nil)
-		m := NewManager(cfg, db, nil, nil, withRepositoryCloner(rc))
+		az := &authz.AuthorizerMock{}
+		az.On("Authorize", ctx, &addToOrg).Return(nil)
+		m := NewManager(cfg, db, az, nil, withRepositoryCloner(rc))
 
 		err := m.ClaimOwnership(ctx, "repo1", org)
 		assert.Nil(t, err)
 		db.AssertExpectations(t)
 		rc.AssertExpectations(t)
+		az.AssertExpectations(t)
 	})
 
 	t.Run("ownership claim succeeded with null owner entry", func(t *testing.T) {
@@ -747,12 +806,15 @@ func TestClaimOwnership(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader("owners:\n  - null\n  - email: owner1@email.com\n")),
 			StatusCode: http.StatusOK,
 		}, nil)
-		m := NewManager(cfg, db, nil, hc)
+		az := &authz.AuthorizerMock{}
+		az.On("Authorize", ctx, &addToOrg).Return(nil)
+		m := NewManager(cfg, db, az, hc)
 
 		err := m.ClaimOwnership(ctx, "repo1", org)
 		assert.NoError(t, err)
 		db.AssertExpectations(t)
 		hc.AssertExpectations(t)
+		az.AssertExpectations(t)
 	})
 }
 
@@ -1787,6 +1849,18 @@ func TestTransfer(t *testing.T) {
 	userIDP := &userID
 	org := "org1"
 	orgP := &org
+	userRepoJSON := `{"name": "repo1", "user_alias": "user1"}`
+	orgRepoJSON := `{"name": "repo1", "organization_name": "orgName"}`
+	transferFromOrgName := hub.AuthorizeInput{
+		OrganizationName: "orgName",
+		UserID:           "userID",
+		Action:           hub.TransferOrganizationRepository,
+	}
+	addToOrg1 := hub.AuthorizeInput{
+		OrganizationName: "org1",
+		UserID:           "userID",
+		Action:           hub.AddOrganizationRepository,
+	}
 
 	t.Run("user id not found in ctx", func(t *testing.T) {
 		t.Parallel()
@@ -1818,27 +1892,63 @@ func TestTransfer(t *testing.T) {
 	})
 
 	t.Run("authorization failed", func(t *testing.T) {
-		t.Parallel()
-		db := &tests.DBMock{}
-		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return([]byte(`
-		{
-			"repository_id": "00000000-0000-0000-0000-000000000001",
-			"name": "repo1",
-			"organization_name": "orgName"
+		testCases := []struct {
+			desc           string
+			repoJSON       string
+			ownershipClaim bool
+			allowed        []hub.AuthorizeInput
+			denied         hub.AuthorizeInput
+		}{
+			{
+				"not allowed to transfer repositories from the source organization",
+				orgRepoJSON,
+				false,
+				nil,
+				transferFromOrgName,
+			},
+			{
+				"not allowed to add repositories to the destination organization (user repo)",
+				userRepoJSON,
+				false,
+				nil,
+				addToOrg1,
+			},
+			{
+				"not allowed to add repositories to the destination organization (org repo)",
+				orgRepoJSON,
+				false,
+				[]hub.AuthorizeInput{transferFromOrgName},
+				addToOrg1,
+			},
+			{
+				"not allowed to add repositories to the destination organization (ownership claim)",
+				"",
+				true,
+				nil,
+				addToOrg1,
+			},
 		}
-		`), nil)
-		az := &authz.AuthorizerMock{}
-		az.On("Authorize", ctx, &hub.AuthorizeInput{
-			OrganizationName: "orgName",
-			UserID:           "userID",
-			Action:           hub.TransferOrganizationRepository,
-		}).Return(tests.ErrFake)
-		m := NewManager(cfg, db, az, nil)
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				t.Parallel()
+				db := &tests.DBMock{}
+				if !tc.ownershipClaim {
+					// The repository is not looked up in ownership claims
+					db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return([]byte(tc.repoJSON), nil)
+				}
+				az := &authz.AuthorizerMock{}
+				for _, input := range tc.allowed {
+					az.On("Authorize", ctx, &input).Return(nil)
+				}
+				az.On("Authorize", ctx, &tc.denied).Return(tests.ErrFake)
+				m := NewManager(cfg, db, az, nil)
 
-		err := m.Transfer(ctx, "repo1", "orgDest", false)
-		assert.Equal(t, tests.ErrFake, err)
-		db.AssertExpectations(t)
-		az.AssertExpectations(t)
+				err := m.Transfer(ctx, "repo1", org, tc.ownershipClaim)
+				assert.Equal(t, tests.ErrFake, err)
+				db.AssertExpectations(t)
+				az.AssertExpectations(t)
+			})
+		}
 	})
 
 	t.Run("database error", func(t *testing.T) {
@@ -1859,20 +1969,11 @@ func TestTransfer(t *testing.T) {
 			t.Run(tc.dbErr.Error(), func(t *testing.T) {
 				t.Parallel()
 				db := &tests.DBMock{}
-				db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return([]byte(`
-				{
-					"repository_id": "00000000-0000-0000-0000-000000000001",
-					"name": "repo1",
-					"organization_name": "orgName"
-				}
-				`), nil)
+				db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return([]byte(orgRepoJSON), nil)
 				db.On("Exec", ctx, transferRepoDBQ, "repo1", userIDP, orgP, false).Return(tc.dbErr)
 				az := &authz.AuthorizerMock{}
-				az.On("Authorize", ctx, &hub.AuthorizeInput{
-					OrganizationName: "orgName",
-					UserID:           "userID",
-					Action:           hub.TransferOrganizationRepository,
-				}).Return(nil)
+				az.On("Authorize", ctx, &transferFromOrgName).Return(nil)
+				az.On("Authorize", ctx, &addToOrg1).Return(nil)
 				m := NewManager(cfg, db, az, nil)
 
 				err := m.Transfer(ctx, "repo1", org, false)
@@ -1884,21 +1985,74 @@ func TestTransfer(t *testing.T) {
 	})
 
 	t.Run("transfer repository succeeded", func(t *testing.T) {
-		t.Parallel()
-		db := &tests.DBMock{}
-		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return([]byte(`
-		{
-			"repository_id": "00000000-0000-0000-0000-000000000001",
-			"name": "repo1",
-			"user_alias": "user1"
+		testCases := []struct {
+			desc           string
+			repoJSON       string
+			destOrgName    string
+			ownershipClaim bool
+			authorizations []hub.AuthorizeInput
+		}{
+			{
+				"user repo to organization",
+				userRepoJSON,
+				org,
+				false,
+				[]hub.AuthorizeInput{addToOrg1},
+			},
+			{
+				"organization repo to another organization",
+				orgRepoJSON,
+				org,
+				false,
+				[]hub.AuthorizeInput{transferFromOrgName, addToOrg1},
+			},
+			{
+				"organization repo to user",
+				orgRepoJSON,
+				"",
+				false,
+				[]hub.AuthorizeInput{transferFromOrgName},
+			},
+			{
+				"ownership claim to organization",
+				"",
+				org,
+				true,
+				[]hub.AuthorizeInput{addToOrg1},
+			},
+			{
+				"ownership claim to user",
+				"",
+				"",
+				true,
+				nil,
+			},
 		}
-		`), nil)
-		db.On("Exec", ctx, transferRepoDBQ, "repo1", userIDP, orgP, false).Return(nil)
-		m := NewManager(cfg, db, nil, nil)
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				t.Parallel()
+				var destOrgP *string
+				if tc.destOrgName != "" {
+					destOrgP = &tc.destOrgName
+				}
+				db := &tests.DBMock{}
+				if !tc.ownershipClaim {
+					// The repository is not looked up in ownership claims
+					db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return([]byte(tc.repoJSON), nil)
+				}
+				db.On("Exec", ctx, transferRepoDBQ, "repo1", userIDP, destOrgP, tc.ownershipClaim).Return(nil)
+				az := &authz.AuthorizerMock{}
+				for _, input := range tc.authorizations {
+					az.On("Authorize", ctx, &input).Return(nil)
+				}
+				m := NewManager(cfg, db, az, nil)
 
-		err := m.Transfer(ctx, "repo1", org, false)
-		assert.NoError(t, err)
-		db.AssertExpectations(t)
+				err := m.Transfer(ctx, "repo1", tc.destOrgName, tc.ownershipClaim)
+				assert.NoError(t, err)
+				db.AssertExpectations(t)
+				az.AssertExpectations(t)
+			})
+		}
 	})
 }
 
