@@ -87,7 +87,9 @@ const ClaimRepositoryOwnerShipModal = (props: Props) => {
         let error = compoundErrorMessage(err, 'An error occurred claiming the repository');
         if (err.kind === ErrorKind.Forbidden) {
           error =
-            'You do not have permissions to claim this repository ownership. Please make sure your metadata file has been setup correctly.';
+            claimingOrg === ''
+              ? 'You do not have permissions to claim this repository ownership. Please make sure your metadata file has been setup correctly.'
+              : 'You do not have permissions to claim this repository ownership. Please make sure your metadata file has been setup correctly and that you are allowed to add repositories to the selected organization.';
         }
         setApiError(error);
       } else {

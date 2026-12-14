@@ -280,7 +280,9 @@ func (m *Manager) CheckAvailability(ctx context.Context, resourceKind, value str
 
 // ClaimOwnership allows a user to claim the ownership of a given repository.
 // The repository will be transferred to the destination entity requested if
-// the user is listed as one of the owners in the repository metadata file.
+// the user is listed as one of the owners in the repository metadata file. When
+// the destination is an organization, the user must also be allowed to add
+// repositories to it.
 func (m *Manager) ClaimOwnership(ctx context.Context, repoName, orgName string) error {
 	userID := ctx.Value(hub.UserIDKey).(string)
 
@@ -761,7 +763,8 @@ func (m *Manager) SetVerifiedPublisher(ctx context.Context, repositoryID string,
 // owned repo can be transferred to an organization the requesting user belongs
 // to. An org owned repo can be transfer to the requesting user, provided the
 // user belongs to the owning org, or to a different organization the user
-// belongs to.
+// belongs to. When the destination is an organization, the requesting user
+// must be allowed to add repositories to it.
 func (m *Manager) Transfer(ctx context.Context, repoName, orgName string, ownershipClaim bool) error {
 	var orgNameP *string
 	if orgName != "" {
@@ -793,6 +796,19 @@ func (m *Manager) Transfer(ctx context.Context, repoName, orgName string, owners
 			}); err != nil {
 				return err
 			}
+		}
+	}
+
+	// Authorize action if the repository will be transferred to an
+	// organization, as that adds a repository to it. Ownership claim operations
+	// are not exempt from this check
+	if orgName != "" {
+		if err := m.az.Authorize(ctx, &hub.AuthorizeInput{
+			OrganizationName: orgName,
+			UserID:           userID,
+			Action:           hub.AddOrganizationRepository,
+		}); err != nil {
+			return err
 		}
 	}
 

@@ -372,6 +372,36 @@ describe('Transfer Repository Modal - packages section', () => {
           await screen.findByText('An error occurred transferring the repository: custom error')
         ).toBeInTheDocument();
       });
+
+      it('Forbidden error when no org is selected in context', async () => {
+        const mockOrganizations = getMockOrganizations('6');
+        vi.mocked(API).getAllUserOrganizations.mockResolvedValue(mockOrganizations);
+        vi.mocked(API).transferRepository.mockRejectedValue({
+          kind: ErrorKind.Forbidden,
+        });
+
+        render(
+          <AppCtx.Provider value={{ ctx: mockWithoutSelectedOrgCtx, dispatch: jest.fn() }}>
+            <TransferModal {...defaultProps} />
+          </AppCtx.Provider>
+        );
+
+        await waitFor(() => {
+          expect(API.getAllUserOrganizations).toHaveBeenCalledTimes(1);
+        });
+
+        const select = await screen.findByRole('combobox', { name: 'org-select' });
+        await userEvent.selectOptions(select, 'helm');
+
+        const btn = await screen.findByRole('button', { name: 'Transfer repository' });
+        await userEvent.click(btn);
+
+        await waitFor(() => {
+          expect(API.transferRepository).toHaveBeenCalledTimes(1);
+        });
+
+        expect(await screen.findByText('You do not have permissions to transfer the repository.')).toBeInTheDocument();
+      });
     });
 
     describe('When fetchOrganizations fails', () => {

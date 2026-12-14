@@ -104,6 +104,8 @@ This is the list of Artifact Hub actions that can be used in policies and data f
 
 In addition to the actions just listed, there is a special one named `all` that grants a user permission to perform all actions.
 
+Please note that the *addOrganizationRepository* action is required for any operation that brings a repository into the organization. In addition to adding a new repository, this includes transferring an existing one to the organization (from a user or from another organization) and claiming the ownership of a repository on behalf of the organization.
+
 ### Queries
 
 When users try to perform certain actions in the control panel, Artifact Hub will query the organizations authorization policy to check if they should be allowed or not. Predefined authorization policies are already prepared to process the required query, but when using custom policies it's important that they are able to handle it as well. At the moment, the only query your authorization policy will receive is `data.artifacthub.authz.allowed_actions`.

@@ -441,7 +441,20 @@ describe('Claim Repository Modal - repositories section', () => {
         expect(await screen.findByText('An error occurred claiming the repository: custom error')).toBeInTheDocument();
       });
 
-      it('with Forbidden error', async () => {
+      it.each([
+        {
+          destination: 'user',
+          ctx: mockWithoutSelectedOrgCtx,
+          message:
+            'You do not have permissions to claim this repository ownership. Please make sure your metadata file has been setup correctly.',
+        },
+        {
+          destination: 'organization',
+          ctx: mockWithSelectedOrgCtx,
+          message:
+            'You do not have permissions to claim this repository ownership. Please make sure your metadata file has been setup correctly and that you are allowed to add repositories to the selected organization.',
+        },
+      ])('with Forbidden error claiming for $destination', async ({ ctx, message }) => {
         const mockOrganizations = getMockOrganizations('1');
         vi.mocked(API).getAllUserOrganizations.mockResolvedValue(mockOrganizations);
         const mockRepositories = getMockRepositories('1');
@@ -451,7 +464,7 @@ describe('Claim Repository Modal - repositories section', () => {
         });
 
         const component = (
-          <AppCtx.Provider value={{ ctx: mockWithSelectedOrgCtx, dispatch: jest.fn() }}>
+          <AppCtx.Provider value={{ ctx, dispatch: jest.fn() }}>
             <ClaimModal {...defaultProps} />
           </AppCtx.Provider>
         );
@@ -484,11 +497,7 @@ describe('Claim Repository Modal - repositories section', () => {
         await waitFor(() => {
           expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
         });
-        expect(
-          await screen.findByText(
-            'You do not have permissions to claim this repository ownership. Please make sure your metadata file has been setup correctly.'
-          )
-        ).toBeInTheDocument();
+        expect(await screen.findByText(message)).toBeInTheDocument();
       });
     });
 
