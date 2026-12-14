@@ -74,6 +74,7 @@
 {{ template "repositories/set_verified_publisher.sql" }}
 {{ template "repositories/transfer_repository.sql" }}
 {{ template "repositories/update_repository.sql" }}
+{{ template "repositories/user_has_access_to_repository.sql" }}
 
 {{ template "stats/get_stats.sql" }}
 

@@ -1,6 +1,6 @@
 -- Start transaction and plan tests
 begin;
-select plan(16);
+select plan(19);
 
 -- Declare some variables
 \set user1ID '00000000-0000-0000-0000-000000000001'
@@ -26,10 +26,29 @@ insert into organization (organization_id, name, display_name, description, home
 values (:'org3ID', 'org3', 'Organization 3', 'Description 3', 'https://org3.com');
 insert into user__organization (user_id, organization_id, confirmed) values(:'user1ID', :'org1ID', true);
 insert into user__organization (user_id, organization_id, confirmed) values(:'user1ID', :'org3ID', true);
-insert into repository (repository_id, name, display_name, url, repository_kind_id, user_id)
-values (:'repo1ID', 'repo1', 'Repo 1', 'https://repo1.com', 0, :'user1ID');
-insert into repository (repository_id, name, display_name, url, repository_kind_id, organization_id)
-values (:'repo2ID', 'repo2', 'Repo 2', 'https://repo2.com', 0, :'org1ID');
+insert into repository (
+    repository_id,
+    name,
+    display_name,
+    url,
+    auth_user,
+    auth_pass,
+    digest,
+    repository_kind_id,
+    user_id
+) values (
+    :'repo1ID',
+    'repo1',
+    'Repo 1',
+    'https://repo1.com',
+    'user1',
+    'pass1',
+    'digest1',
+    0,
+    :'user1ID'
+);
+insert into repository (repository_id, name, display_name, url, digest, repository_kind_id, organization_id)
+values (:'repo2ID', 'repo2', 'Repo 2', 'https://repo2.com', 'digest2', 0, :'org1ID');
 insert into package (
     package_id,
     name,
@@ -213,6 +232,17 @@ select results_eq(
 );
 select is(count(*), 0::bigint, 'No repository ownership claim events should have been registered')
 from event where repository_id=:'repo1ID' and event_kind_id = 3;
+select results_eq(
+    $$
+        select auth_user, auth_pass, digest
+        from repository
+        where name = 'repo1'
+    $$,
+    $$
+        values ('user1', 'pass1', 'digest1')
+    $$,
+    'Repository credentials and digest should have been kept'
+);
 
 -- Transfers part of an ownership claim request
 
@@ -233,6 +263,17 @@ select results_eq(
         values ('00000000-0000-0000-0000-000000000002'::uuid, null::uuid)
     $$,
     'Repository should have been transferred to user2'
+);
+select results_eq(
+    $$
+        select auth_user, auth_pass, digest
+        from repository
+        where name = 'repo1'
+    $$,
+    $$
+        values (null::text, null::text, null::text)
+    $$,
+    'Repository credentials should have been removed and its digest reset'
 );
 select results_eq(
     $$
@@ -269,6 +310,25 @@ select results_eq(
 );
 select is(count(*), 2::bigint, 'Another repository ownership claim event should have been registered')
 from event where repository_id=:'repo1ID' and event_kind_id = 3;
+
+-- Transfer repository with no credentials owned by organization to user
+select transfer_repository(
+    'repo2',
+    '00000000-0000-0000-0000-000000000002',
+    null,
+    true
+);
+select results_eq(
+    $$
+        select user_id, digest
+        from repository
+        where name = 'repo2'
+    $$,
+    $$
+        values ('00000000-0000-0000-0000-000000000002'::uuid, 'digest2')
+    $$,
+    'Repository should have been transferred to user2 and its digest kept'
+);
 
 -- Finish tests and rollback transaction
 select * from finish();

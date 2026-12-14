@@ -65,6 +65,9 @@ const RepositoryModal = (props: Props) => {
   );
   const [isValidInput, setIsValidInput] = useState<boolean>(false);
   const [urlContainsTreeTxt, setUrlContainsTreeTxt] = useState<boolean>(false);
+  // The url is tracked to know if it has been changed, and to restore it when
+  // the form is rendered again after displaying the disable confirmation
+  const [currentUrl, setCurrentUrl] = useState<string>(props.repository ? props.repository.url || '' : '');
   const [resetFields, setResetFields] = useState<boolean>(false);
   const [authUser, setAuthUser] = useState<string | null>(props.repository ? props.repository.authUser || null : null);
   const [authPass, setAuthPass] = useState<string | null>(props.repository ? props.repository.authPass || null : null);
@@ -98,9 +101,26 @@ const RepositoryModal = (props: Props) => {
 
   const onUrlInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     setUrlContainsTreeTxt(e.target.value.includes('/tree/'));
+    setCurrentUrl(e.target.value);
+    // Credentials entered while the url was changed are not discarded if the
+    // original url is restored, they replace the ones stored
+    if (!isUndefined(props.repository) && e.target.value === props.repository.url && (authUser || authPass)) {
+      setResetFields(true);
+    }
   };
 
   const allowPrivateRepositories: boolean = getMetaTag('allowPrivateRepositories', true);
+
+  // The credentials stored for a private repository are kept (they are not
+  // sent again) unless they have been reset or the url is not the one they
+  // were stored for, in which case they must be provided again. They are
+  // always kept when they cannot be edited.
+  const urlHasChanged = !isUndefined(props.repository) && currentUrl !== props.repository.url;
+  const keepsStoredCredentials = (url: string): boolean => {
+    if (isUndefined(props.repository) || props.repository.private !== true) return false;
+    if (!allowPrivateRepositories) return true;
+    return !resetFields && url === props.repository.url;
+  };
   const siteName = getMetaTag('siteName');
 
   // Clean API error when form is focused after validation
@@ -165,25 +185,24 @@ const RepositoryModal = (props: Props) => {
   const validateForm = async (form: HTMLFormElement): Promise<FormValidation> => {
     let repository: Repository | null = null;
 
+    // The form can still be edited while it is being validated, so the values
+    // submitted are the ones it contained when the validation started
+    const formData = new FormData(form);
+
     return validateAllFields().then((isValid: boolean) => {
       if (isValid) {
-        const formData = new FormData(form);
+        const url = formData.get('url') as string;
+        const keepStored = keepsStoredCredentials(url);
         repository = {
           kind: selectedKind,
           name: !isUndefined(props.repository) ? props.repository.name : (formData.get('name') as string),
-          url: formData.get('url') as string,
+          url: url,
           branch: formData.get('branch') as string,
           displayName: formData.get('displayName') as string,
           disabled: isDisabled,
           scannerDisabled: isScannerDisabled,
-          authUser:
-            !isUndefined(props.repository) &&
-            props.repository.private &&
-            !resetFields &&
-            selectedKind === RepositoryKind.Helm
-              ? '='
-              : authUser,
-          authPass: !isUndefined(props.repository) && props.repository.private && !resetFields ? '=' : authPass,
+          authUser: keepStored && selectedKind === RepositoryKind.Helm ? '=' : authUser,
+          authPass: keepStored ? '=' : authPass,
         };
 
         if (selectedKind === RepositoryKind.Container) {
@@ -951,7 +970,7 @@ const RepositoryModal = (props: Props) => {
               label="Url"
               labelLegend={<small className="ms-1 fst-italic">(Required)</small>}
               name="url"
-              value={props.repository ? props.repository.url || '' : ''}
+              value={currentUrl}
               invalidText={{
                 default: 'This field is required',
                 typeMismatch: 'Please enter a valid url',
@@ -1080,7 +1099,7 @@ const RepositoryModal = (props: Props) => {
               <>
                 {props.repository && props.repository.private ? (
                   <>
-                    {!resetFields ? (
+                    {keepsStoredCredentials(currentUrl) ? (
                       <div className="mt-1 mb-4">
                         <div className={`fw-bold mb-2 ${styles.label}`}>Credentials</div>
                         <small>
@@ -1100,7 +1119,20 @@ const RepositoryModal = (props: Props) => {
                         </small>
                       </div>
                     ) : (
-                      <>{renderPrivateFields()}</>
+                      <>
+                        {urlHasChanged && (
+                          <div className="mt-1 mb-3">
+                            <div className={`fw-bold mb-2 ${styles.label}`}>Credentials</div>
+                            <small>
+                              <p className="mb-0 text-muted text-break">
+                                This repository is private and its url has been changed, so its credentials must be
+                                provided again. They will be removed if the fields below are left empty.
+                              </p>
+                            </small>
+                          </div>
+                        )}
+                        {renderPrivateFields()}
+                      </>
                     )}
                   </>
                 ) : (

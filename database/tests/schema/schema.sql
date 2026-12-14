@@ -1,6 +1,6 @@
 -- Start transaction and plan tests
 begin;
-select plan(202);
+select plan(203);
 
 -- Check default_text_search_config is correct
 select results_eq(
@@ -504,6 +504,7 @@ select has_function('set_last_tracking_results');
 select has_function('set_verified_publisher');
 select has_function('transfer_repository');
 select has_function('update_repository');
+select has_function('user_has_access_to_repository');
 -- Stats
 select has_function('get_stats');
 -- Subscriptions

@@ -2,7 +2,8 @@
 -- to the requesting user or an organization he belongs to. The user must own
 -- the repository transferred or belong to the organization which owns it,
 -- unless this transfer is part of an ownership claim request that has been
--- previously authorized.
+-- previously authorized. In that case, the credentials stored for the
+-- repository are removed.
 create or replace function transfer_repository(
     p_repository_name text,
     p_user_id uuid,
@@ -63,6 +64,19 @@ begin
             ),
             user_id = null
         where name = p_repository_name;
+    end if;
+
+    -- Remove the credentials set by the previous owner when the ownership of
+    -- the repository has been claimed, as the new owner must provide their
+    -- own. The digest is reset as well so that the repository is processed
+    -- once that is done, even if nothing has changed on it
+    if p_ownership_claim then
+        update repository set
+            auth_user = null,
+            auth_pass = null,
+            digest = null
+        where name = p_repository_name
+        and (auth_user is not null or auth_pass is not null);
     end if;
 
     -- Regenerate repository's packages text search document using new

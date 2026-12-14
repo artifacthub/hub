@@ -7,6 +7,7 @@ declare
     v_owner_organization_name text;
     v_disabled boolean;
     v_scanner_disabled boolean;
+    v_url text;
     v_auth_user text;
     v_auth_pass text;
 begin
@@ -15,12 +16,14 @@ begin
         repository_id,
         disabled,
         scanner_disabled,
+        url,
         auth_user,
         auth_pass
     into
         v_repository_id,
         v_disabled,
         v_scanner_disabled,
+        v_url,
         v_auth_user,
         v_auth_pass
     from repository r
@@ -41,6 +44,13 @@ begin
         end if;
     elsif v_owner_user_id <> p_user_id then
         raise insufficient_privilege;
+    end if;
+
+    -- The credentials stored can only be kept if the url does not change, as
+    -- otherwise they would be sent to a location they were not provided for
+    if (p_repository->>'auth_user' = '=' or p_repository->>'auth_pass' = '=')
+    and p_repository->>'url' is distinct from v_url then
+        raise 'stored credentials cannot be kept when the url changes';
     end if;
 
     -- Update repository

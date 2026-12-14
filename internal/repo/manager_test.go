@@ -2058,6 +2058,17 @@ func TestTransfer(t *testing.T) {
 
 func TestUpdate(t *testing.T) {
 	ctx := context.WithValue(context.Background(), hub.UserIDKey, "userID")
+	storedRepoJSON := []byte(`{"name": "repo1", "url": "https://repo1.com"}`)
+	storedPrivateRepoJSON := []byte(`
+	{
+		"name": "repo1",
+		"url": "https://repo1.com",
+		"auth_user": "storedUser",
+		"auth_pass": "storedPass"
+	}
+	`)
+	cfgPrivateReposAllowed := viper.New()
+	cfgPrivateReposAllowed.Set("server.allowPrivateRepositories", true)
 
 	t.Run("user id not found in ctx", func(t *testing.T) {
 		t.Parallel()
@@ -2154,6 +2165,17 @@ func TestUpdate(t *testing.T) {
 				nil,
 			},
 			{
+				"private repositories not allowed",
+				&hub.Repository{
+					Kind:     hub.Helm,
+					Name:     "repo1",
+					URL:      "https://repo1.com",
+					AuthUser: "=",
+					AuthPass: "=",
+				},
+				nil,
+			},
+			{
 				"invalid container image data",
 				&hub.Repository{
 					Kind: hub.Container,
@@ -2191,13 +2213,23 @@ func TestUpdate(t *testing.T) {
 		for _, tc := range testCases {
 			t.Run(tc.errMsg, func(t *testing.T) {
 				t.Parallel()
+				// The stored repository is only loaded in the cases where the
+				// input passes the checks that do not depend on it
+				storedJSON, _ := json.Marshal(&hub.Repository{
+					Name: tc.r.Name,
+					Kind: tc.r.Kind,
+					URL:  "https://stored.repo1.com",
+				})
+				db := &tests.DBMock{}
+				db.On("QueryRow", ctx, getRepoByNameDBQ, tc.r.Name, false).Return(storedJSON, nil).Maybe()
+				db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", tc.r.Name).Return(true, nil).Maybe()
 				l := &HelmIndexLoaderMock{}
 				if tc.lErr != nil {
 					l.On("LoadIndex", tc.r).Return(nil, "", tc.lErr)
 				} else {
 					l.On("LoadIndex", tc.r).Return(nil, "", nil).Maybe()
 				}
-				m := NewManager(cfg, nil, nil, nil, WithHelmIndexLoader(l))
+				m := NewManager(cfg, db, nil, nil, WithHelmIndexLoader(l))
 
 				err := m.Update(ctx, tc.r)
 				assert.True(t, errors.Is(err, hub.ErrInvalidInput))
@@ -2208,36 +2240,380 @@ func TestUpdate(t *testing.T) {
 	})
 
 	t.Run("authorization failed", func(t *testing.T) {
+		testCases := []struct {
+			desc     string
+			authUser string
+			authPass string
+		}{
+			{desc: "credentials not kept"},
+			{desc: "credentials kept", authUser: "=", authPass: "="},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				t.Parallel()
+				r := &hub.Repository{
+					Name:     "repo1",
+					URL:      "https://repo1.com",
+					Kind:     hub.Helm,
+					AuthUser: tc.authUser,
+					AuthPass: tc.authPass,
+				}
+				db := &tests.DBMock{}
+				db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return([]byte(`
+				{
+					"repository_id": "00000000-0000-0000-0000-000000000001",
+					"name": "repo1",
+					"url": "https://repo1.com",
+					"organization_name": "orgName"
+				}
+				`), nil)
+				db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", "repo1").Return(true, nil)
+				az := &authz.AuthorizerMock{}
+				az.On("Authorize", ctx, &hub.AuthorizeInput{
+					OrganizationName: "orgName",
+					UserID:           "userID",
+					Action:           hub.UpdateOrganizationRepository,
+				}).Return(tests.ErrFake)
+				// The url must not be validated when the authorization fails
+				l := &HelmIndexLoaderMock{}
+				m := NewManager(cfgPrivateReposAllowed, db, az, nil, WithHelmIndexLoader(l))
+
+				err := m.Update(ctx, r)
+				assert.Equal(t, tests.ErrFake, err)
+				db.AssertExpectations(t)
+				az.AssertExpectations(t)
+				l.AssertExpectations(t)
+			})
+		}
+	})
+
+	t.Run("stored credentials kept", func(t *testing.T) {
+		testCases := []struct {
+			desc          string
+			storedJSON    []byte
+			url           string
+			authUser      string
+			authPass      string
+			validatedUser string
+			validatedPass string
+			expectedError error
+		}{
+			{
+				desc:          "url not changed, username and password kept",
+				storedJSON:    storedPrivateRepoJSON,
+				url:           "https://repo1.com",
+				authUser:      "=",
+				authPass:      "=",
+				validatedUser: "storedUser",
+				validatedPass: "storedPass",
+			},
+			{
+				desc:          "url not changed, username kept",
+				storedJSON:    storedPrivateRepoJSON,
+				url:           "https://repo1.com",
+				authUser:      "=",
+				authPass:      "newPass",
+				validatedUser: "storedUser",
+				validatedPass: "newPass",
+			},
+			{
+				desc:          "url not changed, password kept",
+				storedJSON:    storedPrivateRepoJSON,
+				url:           "https://repo1.com",
+				authUser:      "newUser",
+				authPass:      "=",
+				validatedUser: "newUser",
+				validatedPass: "storedPass",
+			},
+			{
+				desc:       "url not changed, no credentials stored",
+				storedJSON: storedRepoJSON,
+				url:        "https://repo1.com",
+				authUser:   "=",
+				authPass:   "=",
+			},
+			{
+				desc:          "url changed, no credentials stored",
+				storedJSON:    storedRepoJSON,
+				url:           "https://repo1.com/other",
+				authUser:      "=",
+				authPass:      "=",
+				expectedError: ErrCredentialsRequired,
+			},
+			{
+				desc: "url not changed, stored url changed while processing the update",
+				storedJSON: []byte(`
+				{
+					"name": "repo1",
+					"url": "https://other.com",
+					"auth_user": "otherUser",
+					"auth_pass": "otherPass"
+				}
+				`),
+				url:           "https://repo1.com",
+				authUser:      "=",
+				authPass:      "=",
+				expectedError: ErrCredentialsRequired,
+			},
+			{
+				desc:          "host changed, username and password kept",
+				storedJSON:    storedPrivateRepoJSON,
+				url:           "https://other.com",
+				authUser:      "=",
+				authPass:      "=",
+				expectedError: ErrCredentialsRequired,
+			},
+			{
+				desc:          "path changed, username and password kept",
+				storedJSON:    storedPrivateRepoJSON,
+				url:           "https://repo1.com/other",
+				authUser:      "=",
+				authPass:      "=",
+				expectedError: ErrCredentialsRequired,
+			},
+			{
+				desc:          "trailing slash added, username and password kept",
+				storedJSON:    storedPrivateRepoJSON,
+				url:           "https://repo1.com/",
+				authUser:      "=",
+				authPass:      "=",
+				expectedError: ErrCredentialsRequired,
+			},
+			{
+				desc:          "url changed, username kept",
+				storedJSON:    storedPrivateRepoJSON,
+				url:           "https://repo1.com/other",
+				authUser:      "=",
+				authPass:      "newPass",
+				expectedError: ErrCredentialsRequired,
+			},
+			{
+				desc:          "url changed, password kept",
+				storedJSON:    storedPrivateRepoJSON,
+				url:           "https://repo1.com/other",
+				authUser:      "newUser",
+				authPass:      "=",
+				expectedError: ErrCredentialsRequired,
+			},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				t.Parallel()
+				r := &hub.Repository{
+					Name:     "repo1",
+					Kind:     hub.Helm,
+					URL:      tc.url,
+					AuthUser: tc.authUser,
+					AuthPass: tc.authPass,
+				}
+				db := &tests.DBMock{}
+				// The credentials stored are only returned when requested
+				db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return(storedRepoJSON, nil)
+				db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", "repo1").Return(true, nil)
+				db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", true).Return(tc.storedJSON, nil)
+				l := &HelmIndexLoaderMock{}
+				if tc.expectedError == nil {
+					// The url is validated using the credentials stored, but
+					// the request is sent to the database as it was received
+					l.On("LoadIndex", &hub.Repository{
+						Name:     "repo1",
+						Kind:     hub.Helm,
+						URL:      tc.url,
+						AuthUser: tc.validatedUser,
+						AuthPass: tc.validatedPass,
+					}).Return(nil, "", nil)
+					rJSON, _ := json.Marshal(r)
+					db.On("Exec", ctx, updateRepoDBQ, "userID", rJSON).Return(nil)
+				}
+				m := NewManager(cfgPrivateReposAllowed, db, nil, nil, WithHelmIndexLoader(l))
+
+				err := m.Update(ctx, r)
+				if tc.expectedError == nil {
+					assert.NoError(t, err)
+				} else {
+					assert.ErrorIs(t, err, tc.expectedError)
+				}
+				if errors.Is(tc.expectedError, ErrCredentialsRequired) {
+					assert.ErrorIs(t, err, hub.ErrInvalidInput)
+				}
+				db.AssertExpectations(t)
+				l.AssertExpectations(t)
+			})
+		}
+	})
+
+	t.Run("error checking access to repository", func(t *testing.T) {
+		t.Parallel()
+		db := &tests.DBMock{}
+		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return(storedRepoJSON, nil)
+		db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", "repo1").Return(false, tests.ErrFakeDB)
+		l := &HelmIndexLoaderMock{}
+		m := NewManager(cfg, db, nil, nil, WithHelmIndexLoader(l))
+
+		err := m.Update(ctx, &hub.Repository{
+			Name: "repo1",
+			Kind: hub.Helm,
+			URL:  "https://repo1.com",
+		})
+		assert.Equal(t, tests.ErrFakeDB, err)
+		db.AssertExpectations(t)
+		l.AssertExpectations(t)
+	})
+
+	t.Run("user has no access to repository", func(t *testing.T) {
+		testCases := []struct {
+			desc     string
+			authUser string
+			authPass string
+		}{
+			{desc: "credentials not kept"},
+			{desc: "credentials kept", authUser: "=", authPass: "="},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				t.Parallel()
+				db := &tests.DBMock{}
+				db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return(storedRepoJSON, nil)
+				db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", "repo1").Return(false, nil)
+				// The url must not be validated when the user has no access
+				l := &HelmIndexLoaderMock{}
+				m := NewManager(cfgPrivateReposAllowed, db, nil, nil, WithHelmIndexLoader(l))
+
+				err := m.Update(ctx, &hub.Repository{
+					Name:     "repo1",
+					Kind:     hub.Helm,
+					URL:      "https://repo1.com",
+					AuthUser: tc.authUser,
+					AuthPass: tc.authPass,
+				})
+				assert.Equal(t, hub.ErrInsufficientPrivilege, err)
+				db.AssertExpectations(t)
+				l.AssertExpectations(t)
+			})
+		}
+	})
+
+	t.Run("error getting stored credentials", func(t *testing.T) {
+		t.Parallel()
+		db := &tests.DBMock{}
+		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return(storedRepoJSON, nil)
+		db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", "repo1").Return(true, nil)
+		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", true).Return(nil, tests.ErrFakeDB)
+		l := &HelmIndexLoaderMock{}
+		m := NewManager(cfgPrivateReposAllowed, db, nil, nil, WithHelmIndexLoader(l))
+
+		err := m.Update(ctx, &hub.Repository{
+			Name:     "repo1",
+			Kind:     hub.Helm,
+			URL:      "https://repo1.com",
+			AuthUser: "=",
+			AuthPass: "=",
+		})
+		assert.Equal(t, tests.ErrFakeDB, err)
+		db.AssertExpectations(t)
+		l.AssertExpectations(t)
+	})
+
+	t.Run("credentials provided when url is changed", func(t *testing.T) {
 		t.Parallel()
 		r := &hub.Repository{
-			Name:        "repo1",
-			DisplayName: "Repository 1",
-			URL:         "https://repo1.com",
-			Kind:        hub.Helm,
+			Name:     "repo1",
+			Kind:     hub.Helm,
+			URL:      "https://other.com",
+			AuthUser: "newUser",
+			AuthPass: "newPass",
 		}
+		rJSON, _ := json.Marshal(r)
 		db := &tests.DBMock{}
-		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return([]byte(`
-		{
-			"repository_id": "00000000-0000-0000-0000-000000000001",
-			"name": "repo1",
-			"organization_name": "orgName"
-		}
-		`), nil)
-		az := &authz.AuthorizerMock{}
-		az.On("Authorize", ctx, &hub.AuthorizeInput{
-			OrganizationName: "orgName",
-			UserID:           "userID",
-			Action:           hub.UpdateOrganizationRepository,
-		}).Return(tests.ErrFake)
+		db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return(storedRepoJSON, nil)
+		db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", "repo1").Return(true, nil)
+		db.On("Exec", ctx, updateRepoDBQ, "userID", rJSON).Return(nil)
 		l := &HelmIndexLoaderMock{}
 		l.On("LoadIndex", r).Return(nil, "", nil)
-		m := NewManager(cfg, db, az, nil, WithHelmIndexLoader(l))
+		m := NewManager(cfgPrivateReposAllowed, db, nil, nil, WithHelmIndexLoader(l))
 
 		err := m.Update(ctx, r)
-		assert.Equal(t, tests.ErrFake, err)
+		assert.NoError(t, err)
 		db.AssertExpectations(t)
-		az.AssertExpectations(t)
 		l.AssertExpectations(t)
+	})
+
+	t.Run("stored kind used to validate url and data", func(t *testing.T) {
+		testCases := []struct {
+			desc          string
+			storedKind    hub.RepositoryKind
+			storedURL     string
+			r             *hub.Repository
+			indexLoaded   bool
+			expectedError string
+		}{
+			{
+				desc:       "index file loaded as the repository is a Helm one",
+				storedKind: hub.Helm,
+				storedURL:  "https://repo1.com",
+				r: &hub.Repository{
+					Name: "repo1",
+					Kind: hub.OPA,
+					URL:  "https://repo1.com",
+				},
+				indexLoaded: true,
+			},
+			{
+				desc:       "index file not loaded as the repository is not a Helm one",
+				storedKind: hub.OPA,
+				storedURL:  "https://github.com/org1/repo1",
+				r: &hub.Repository{
+					Name: "repo1",
+					Kind: hub.Helm,
+					URL:  "https://github.com/org1/repo1/path",
+				},
+			},
+			{
+				desc:       "container image data validated as the repository is a Container one",
+				storedKind: hub.Container,
+				storedURL:  "oci://registry.io/namespace/repo",
+				r: &hub.Repository{
+					Name: "repo1",
+					Kind: hub.OPA,
+					URL:  "oci://registry.io/namespace/repo",
+					Data: json.RawMessage("{["),
+				},
+				expectedError: "invalid container image data",
+			},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				t.Parallel()
+				storedJSON, _ := json.Marshal(&hub.Repository{
+					Name: "repo1",
+					Kind: tc.storedKind,
+					URL:  tc.storedURL,
+				})
+				db := &tests.DBMock{}
+				db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return(storedJSON, nil)
+				db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", "repo1").Return(true, nil)
+				if tc.expectedError == "" {
+					db.On("Exec", ctx, updateRepoDBQ, "userID", mock.Anything).Return(nil)
+				}
+				l := &HelmIndexLoaderMock{}
+				if tc.indexLoaded {
+					rValidated := *tc.r
+					rValidated.Kind = tc.storedKind
+					l.On("LoadIndex", &rValidated).Return(nil, "", nil)
+				}
+				m := NewManager(cfg, db, nil, nil, WithHelmIndexLoader(l))
+
+				err := m.Update(ctx, tc.r)
+				if tc.expectedError == "" {
+					assert.NoError(t, err)
+				} else {
+					assert.ErrorIs(t, err, hub.ErrInvalidInput)
+					assert.Contains(t, err.Error(), tc.expectedError)
+				}
+				db.AssertExpectations(t)
+				l.AssertExpectations(t)
+			})
+		}
 	})
 
 	t.Run("database error", func(t *testing.T) {
@@ -2266,6 +2642,16 @@ func TestUpdate(t *testing.T) {
 				util.ErrDBInsufficientPrivilege,
 				hub.ErrInsufficientPrivilege,
 			},
+			{
+				&hub.Repository{
+					Name:        "repo1",
+					DisplayName: "Repository 1",
+					URL:         "https://repo1.com",
+					Kind:        hub.Helm,
+				},
+				errCredentialsRequiredDB,
+				ErrCredentialsRequired,
+			},
 		}
 		for _, tc := range testCases {
 			t.Run(tc.dbErr.Error(), func(t *testing.T) {
@@ -2278,6 +2664,7 @@ func TestUpdate(t *testing.T) {
 					"organization_name": "orgName"
 				}
 				`), nil)
+				db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", "repo1").Return(true, nil)
 				db.On("Exec", ctx, updateRepoDBQ, "userID", mock.Anything).Return(tc.dbErr)
 				az := &authz.AuthorizerMock{}
 				az.On("Authorize", ctx, &hub.AuthorizeInput{
@@ -2291,7 +2678,10 @@ func TestUpdate(t *testing.T) {
 				m := NewManager(cfg, db, az, nil, WithHelmIndexLoader(l))
 
 				err := m.Update(ctx, tc.r)
-				assert.Equal(t, tc.expectedError, err)
+				assert.ErrorIs(t, err, tc.expectedError)
+				if errors.Is(tc.expectedError, ErrCredentialsRequired) {
+					assert.ErrorIs(t, err, hub.ErrInvalidInput)
+				}
 				db.AssertExpectations(t)
 				az.AssertExpectations(t)
 				l.AssertExpectations(t)
@@ -2327,6 +2717,7 @@ func TestUpdate(t *testing.T) {
 				})
 				db := &tests.DBMock{}
 				db.On("QueryRow", ctx, getRepoByNameDBQ, "repo1", false).Return(storedJSON, nil)
+				db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", "repo1").Return(true, nil)
 				if !tc.expectedError {
 					db.On("Exec", ctx, updateRepoDBQ, "userID", mock.Anything).Return(nil)
 				}
@@ -2376,6 +2767,7 @@ func TestUpdate(t *testing.T) {
 				repoJSON, _ := json.Marshal(tc.r)
 				db := &tests.DBMock{}
 				db.On("QueryRow", ctx, getRepoByNameDBQ, tc.r.Name, false).Return(repoJSON, nil)
+				db.On("QueryRow", ctx, userHasAccessToRepoDBQ, "userID", tc.r.Name).Return(true, nil)
 				db.On("Exec", ctx, updateRepoDBQ, "userID", mock.Anything).Return(nil)
 				l := &HelmIndexLoaderMock{}
 				if tc.r.Kind == hub.Helm {

@@ -1,6 +1,6 @@
 -- Start transaction and plan tests
 begin;
-select plan(10);
+select plan(18);
 
 -- Declare some variables
 \set user1ID '00000000-0000-0000-0000-000000000001'
@@ -200,7 +200,162 @@ select results_eq(
     'Repository credentials should have been updated (username updated)'
 );
 
--- Update same repository again removing credentials
+-- Try to update the repository url keeping the credentials stored using a
+-- user who does not own the repository
+select throws_ok(
+    $$
+        select update_repository('00000000-0000-0000-0000-000000000002', '
+        {
+            "name": "repo1",
+            "display_name": "Repo 1 updated",
+            "url": "https://repo1.com/other",
+            "branch": "main",
+            "auth_user": "=",
+            "auth_pass": "=",
+            "disabled": true,
+            "scanner_disabled": false
+        }
+        '::jsonb)
+    $$,
+    42501,
+    'insufficient_privilege',
+    'Repository url update should fail because requesting user is not the owner (credentials kept)'
+);
+
+-- Try to update the repository url keeping the credentials stored
+select throws_ok(
+    $$
+        select update_repository('00000000-0000-0000-0000-000000000001', '
+        {
+            "name": "repo1",
+            "display_name": "Repo 1 updated",
+            "url": "https://repo1.com/other",
+            "branch": "main",
+            "auth_user": "=",
+            "auth_pass": "=",
+            "disabled": true,
+            "scanner_disabled": false
+        }
+        '::jsonb)
+    $$,
+    'P0001',
+    'stored credentials cannot be kept when the url changes',
+    'Repository url update should fail because the username and password stored are kept'
+);
+select throws_ok(
+    $$
+        select update_repository('00000000-0000-0000-0000-000000000001', '
+        {
+            "name": "repo1",
+            "display_name": "Repo 1 updated",
+            "url": "https://repo1.com/other",
+            "branch": "main",
+            "auth_user": "=",
+            "auth_pass": "pass2",
+            "disabled": true,
+            "scanner_disabled": false
+        }
+        '::jsonb)
+    $$,
+    'P0001',
+    'stored credentials cannot be kept when the url changes',
+    'Repository url update should fail because the username stored is kept'
+);
+select throws_ok(
+    $$
+        select update_repository('00000000-0000-0000-0000-000000000001', '
+        {
+            "name": "repo1",
+            "display_name": "Repo 1 updated",
+            "url": "https://repo1.com/other",
+            "branch": "main",
+            "auth_user": "user2",
+            "auth_pass": "=",
+            "disabled": true,
+            "scanner_disabled": false
+        }
+        '::jsonb)
+    $$,
+    'P0001',
+    'stored credentials cannot be kept when the url changes',
+    'Repository url update should fail because the password stored is kept'
+);
+select throws_ok(
+    $$
+        select update_repository('00000000-0000-0000-0000-000000000001', '
+        {
+            "name": "repo1",
+            "display_name": "Repo 1 updated",
+            "url": "https://repo1.com/updated/",
+            "branch": "main",
+            "auth_pass": "=",
+            "disabled": true,
+            "scanner_disabled": false
+        }
+        '::jsonb)
+    $$,
+    'P0001',
+    'stored credentials cannot be kept when the url changes',
+    'Repository url update should fail because the password stored is kept (no username, trailing slash added)'
+);
+select results_eq(
+    $$
+        select url, auth_user, auth_pass
+        from repository
+        where name = 'repo1'
+    $$,
+    $$
+        values ('https://repo1.com/updated', 'updated', 'pass1')
+    $$,
+    'Repository url and credentials should not have been updated'
+);
+
+-- Try to update the url of a repository with no credentials stored keeping them
+select throws_ok(
+    $$
+        select update_repository('00000000-0000-0000-0000-000000000001', '
+        {
+            "name": "repo2",
+            "display_name": "Repo 2 updated",
+            "url": "https://repo2.com/updated",
+            "auth_user": "=",
+            "auth_pass": "=",
+            "disabled": false,
+            "scanner_disabled": false
+        }
+        '::jsonb)
+    $$,
+    'P0001',
+    'stored credentials cannot be kept when the url changes',
+    'Repository url update should fail even if there are no credentials stored'
+);
+
+-- Update the repository url providing new credentials
+select update_repository(:'user1ID', '
+{
+    "name": "repo1",
+    "display_name": "Repo 1 updated",
+    "url": "https://repo1.com/other",
+    "branch": "main",
+    "auth_user": "user2",
+    "auth_pass": "pass2",
+    "disabled": true,
+    "scanner_disabled": false
+}
+'::jsonb);
+select results_eq(
+    $$
+        select url, auth_user, auth_pass
+        from repository
+        where name = 'repo1'
+    $$,
+    $$
+        values ('https://repo1.com/other', 'user2', 'pass2')
+    $$,
+    'Repository url and credentials should have been updated'
+);
+
+-- Update the repository url again removing credentials
 select update_repository(:'user1ID', '
 {
     "name": "repo1",
