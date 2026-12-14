@@ -611,15 +611,21 @@ const WebhookForm = (props: Props) => {
 
             {payloadKind === PayloadKind.custom && (
               <div className="form-text text-muted mb-4 mt-0">
-                Custom payloads are generated using{' '}
-                <ExternalLink
-                  href="https://golang.org/pkg/text/template/"
-                  className="fw-bold text-dark"
-                  label="Open Go templates documentation"
-                >
-                  Go templates
-                </ExternalLink>
-                . Below you will find a list of the variables available for use in your template.
+                <p className="mb-2">
+                  Custom payloads are generated using{' '}
+                  <ExternalLink
+                    href="https://golang.org/pkg/text/template/"
+                    className="fw-bold text-dark"
+                    label="Open Go templates documentation"
+                  >
+                    Go templates
+                  </ExternalLink>
+                  . Below you will find a list of the variables available for use in your template.
+                </p>
+                <p className="mb-0">
+                  On 307 or 308 redirects, the payload is sent to the new location, even across hosts, ports or schemes.
+                  Keep this in mind before adding tokens or keys.
+                </p>
               </div>
             )}
 

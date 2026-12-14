@@ -68,6 +68,9 @@ const mockOrgCtx = {
 };
 
 describe('WebhookForm', () => {
+  const redirectWarningText =
+    /On 307 or 308 redirects, the payload is sent to the new location, even across hosts, ports or schemes/;
+
   afterEach(() => {
     jest.resetAllMocks();
   });
@@ -166,6 +169,7 @@ describe('WebhookForm', () => {
       expect(screen.getByRole('textbox', { name: /Content-Type/ })).toHaveValue(mockWebhook.contentType!);
 
       expect(screen.getByText('Template')).toBeInTheDocument();
+      expect(screen.getByText(redirectWarningText)).toBeInTheDocument();
       expect(screen.getByRole('textbox', { name: /Template Variables reference/ })).toBeInTheDocument();
       expect(screen.getByRole('textbox', { name: /Template Variables reference/ })).toHaveValue(mockWebhook.template!);
 
@@ -260,6 +264,7 @@ describe('WebhookForm', () => {
       expect(screen.getByPlaceholderText('application/cloudevents+json')).toBeInTheDocument();
 
       expect(screen.getByText('Template')).toBeInTheDocument();
+      expect(screen.queryByText(redirectWarningText)).toBeNull();
       expect(screen.getByRole('textbox', { name: /Template Variables reference/ })).toBeInTheDocument();
       expect(screen.getByRole('textbox', { name: /Template Variables reference/ })).toBeDisabled();
       expect(screen.getByRole('textbox', { name: /Template Variables reference/ })).toHaveValue(`{
@@ -328,6 +333,24 @@ describe('WebhookForm', () => {
       await waitFor(() => {
         expect(mockOnClose).toHaveBeenCalledTimes(1);
       });
+    });
+
+    it('shows the redirect warning only when custom payload is selected', async () => {
+      render(
+        <AppCtx.Provider value={{ ctx: mockUserCtx, dispatch: jest.fn() }}>
+          <Router>
+            <WebhookForm {...defaultProps} />
+          </Router>
+        </AppCtx.Provider>
+      );
+
+      expect(screen.queryByText(redirectWarningText)).toBeNull();
+
+      await userEvent.click(screen.getByRole('radio', { name: 'Custom payload' }));
+      expect(screen.getByText(redirectWarningText)).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('radio', { name: 'Default payload' }));
+      expect(screen.queryByText(redirectWarningText)).toBeNull();
     });
   });
 

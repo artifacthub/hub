@@ -690,19 +690,28 @@ exports[`WebhookForm > creates snapshot 1`] = `
           <div
             class="form-text text-muted mb-4 mt-0"
           >
-            Custom payloads are generated using 
-            <a
-              aria-label="Open Go templates documentation"
-              class="_link_f0e789 fw-bold text-dark"
-              href="https://golang.org/pkg/text/template/"
-              rel="noopener noreferrer"
-              role="button"
-              tabindex="-1"
-              target="_blank"
+            <p
+              class="mb-2"
             >
-              Go templates
-            </a>
-            . Below you will find a list of the variables available for use in your template.
+              Custom payloads are generated using 
+              <a
+                aria-label="Open Go templates documentation"
+                class="_link_f0e789 fw-bold text-dark"
+                href="https://golang.org/pkg/text/template/"
+                rel="noopener noreferrer"
+                role="button"
+                tabindex="-1"
+                target="_blank"
+              >
+                Go templates
+              </a>
+              . Below you will find a list of the variables available for use in your template.
+            </p>
+            <p
+              class="mb-0"
+            >
+              On 307 or 308 redirects, the payload is sent to the new location, even across hosts, ports or schemes. Keep this in mind before adding tokens or keys.
+            </p>
           </div>
           <div
             class="row"
