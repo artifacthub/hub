@@ -259,6 +259,7 @@ select results_eq(
             join package p using (package_id)
             where p.name = 'package1'
         )
+        order by name
     $$,
     $$
         values

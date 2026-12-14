@@ -1054,6 +1054,18 @@ func IsLimitError(err error) bool {
 		errors.Is(err, oci.ErrArtifactTooComplex)
 }
 
+// CredentialsFor returns the credentials of the repository provided that can
+// be used in a request to the target url. They are only returned when the
+// target has the same origin (scheme, host and port) as the repository url, as
+// they must not be sent to a location they were not provided for.
+func CredentialsFor(r *hub.Repository, target *url.URL) (username, password string) {
+	repoURL, err := url.Parse(r.URL)
+	if err != nil || !util.SameOrigin(repoURL, target) {
+		return "", ""
+	}
+	return r.AuthUser, r.AuthPass
+}
+
 // IsOLMOCI is a helper that checks if the repository provided is an OLM one
 // using an oci url. These repositories are not supported anymore, but some may
 // still be stored in the database.

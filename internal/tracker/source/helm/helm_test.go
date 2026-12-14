@@ -683,6 +683,224 @@ func TestTrackerSource(t *testing.T) {
 
 }
 
+func TestTrackerSourceCredentials(t *testing.T) {
+	// Logo of the chart used in the tests
+	logoImageURL := "http://icon.url"
+
+	// Helpers to set up a private repository and an index file that lists a
+	// single chart version located at the url provided
+	newInput := func(sw *source.TestsServicesWrapper, repoURL string) *hub.TrackerSourceInput {
+		return &hub.TrackerSourceInput{
+			Repository: &hub.Repository{
+				URL:      repoURL,
+				AuthUser: "user",
+				AuthPass: "pass",
+			},
+			Svc: sw.Svc,
+		}
+	}
+	newIndexLoader := func(i *hub.TrackerSourceInput, chartURL string) *repo.HelmIndexLoaderMock {
+		il := &repo.HelmIndexLoaderMock{}
+		il.On("LoadIndex", i.Repository).Return(&helmrepo.IndexFile{
+			Entries: map[string]helmrepo.ChartVersions{
+				"pkg1": []*helmrepo.ChartVersion{
+					{
+						Metadata: &chart.Metadata{
+							APIVersion: "v2",
+							Name:       "pkg1",
+							Version:    "1.0.0",
+						},
+						URLs: []string{chartURL},
+					},
+				},
+			},
+		}, "", nil)
+		return il
+	}
+
+	testCases := []struct {
+		desc            string
+		chartURL        string
+		resolvedURL     string
+		provURL         string
+		credentialsSent bool
+	}{
+		{
+			desc:            "chart located in the repository",
+			chartURL:        "https://repo.url/charts/pkg1-1.0.0.tgz",
+			resolvedURL:     "https://repo.url/charts/pkg1-1.0.0.tgz",
+			provURL:         "https://repo.url/charts/pkg1-1.0.0.tgz.prov",
+			credentialsSent: true,
+		},
+		{
+			desc:            "chart located in the repository (relative url)",
+			chartURL:        "pkg1-1.0.0.tgz",
+			resolvedURL:     "https://repo.url/charts/pkg1-1.0.0.tgz",
+			provURL:         "https://repo.url/charts/pkg1-1.0.0.tgz.prov",
+			credentialsSent: true,
+		},
+		{
+			desc:            "chart located in the same host using a different path",
+			chartURL:        "https://repo.url/other/pkg1-1.0.0.tgz",
+			resolvedURL:     "https://repo.url/other/pkg1-1.0.0.tgz",
+			provURL:         "https://repo.url/other/pkg1-1.0.0.tgz.prov",
+			credentialsSent: true,
+		},
+		{
+			desc:            "chart located in the repository (url with query string)",
+			chartURL:        "https://repo.url/charts/pkg1-1.0.0.tgz?key=value",
+			resolvedURL:     "https://repo.url/charts/pkg1-1.0.0.tgz?key=value",
+			provURL:         "https://repo.url/charts/pkg1-1.0.0.tgz.prov?key=value",
+			credentialsSent: true,
+		},
+		{
+			desc:            "chart located in the repository host (url with no path)",
+			chartURL:        "https://repo.url",
+			resolvedURL:     "https://repo.url",
+			provURL:         "https://repo.url/.prov",
+			credentialsSent: true,
+		},
+		{
+			desc:            "chart located in a different host",
+			chartURL:        "https://other.url/charts/pkg1-1.0.0.tgz",
+			resolvedURL:     "https://other.url/charts/pkg1-1.0.0.tgz",
+			provURL:         "https://other.url/charts/pkg1-1.0.0.tgz.prov",
+			credentialsSent: false,
+		},
+		{
+			desc:            "chart located in a subdomain of the repository host",
+			chartURL:        "https://sub.repo.url/charts/pkg1-1.0.0.tgz",
+			resolvedURL:     "https://sub.repo.url/charts/pkg1-1.0.0.tgz",
+			provURL:         "https://sub.repo.url/charts/pkg1-1.0.0.tgz.prov",
+			credentialsSent: false,
+		},
+		{
+			desc:            "chart located in the same host using a different port",
+			chartURL:        "https://repo.url:8443/charts/pkg1-1.0.0.tgz",
+			resolvedURL:     "https://repo.url:8443/charts/pkg1-1.0.0.tgz",
+			provURL:         "https://repo.url:8443/charts/pkg1-1.0.0.tgz.prov",
+			credentialsSent: false,
+		},
+		{
+			desc:            "chart located in the same host using a different scheme",
+			chartURL:        "http://repo.url/charts/pkg1-1.0.0.tgz",
+			resolvedURL:     "http://repo.url/charts/pkg1-1.0.0.tgz",
+			provURL:         "http://repo.url/charts/pkg1-1.0.0.tgz.prov",
+			credentialsSent: false,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+
+			// Setup services and expectations
+			sw := source.NewTestsServicesWrapper()
+			i := newInput(sw, "https://repo.url/charts")
+			il := newIndexLoader(i, tc.chartURL)
+			f, _ := os.Open("testdata/pkg1-1.0.0.tgz")
+			reqChart, _ := httpw.NewRequest("GET", tc.resolvedURL, nil)
+			reqChart.Header.Set("Accept-Encoding", "identity")
+			reqProv, _ := httpw.NewRequest("GET", tc.provURL, nil)
+			if tc.credentialsSent {
+				reqChart.SetBasicAuth("user", "pass")
+				reqProv.SetBasicAuth("user", "pass")
+			}
+			sw.Hc.On("Do", reqChart).Return(&http.Response{
+				Body:       f,
+				StatusCode: http.StatusOK,
+			}, nil)
+			sw.Hc.On("Do", reqProv).Return(&http.Response{
+				Body:       io.NopCloser(strings.NewReader("")),
+				StatusCode: http.StatusNotFound,
+			}, nil)
+			sw.Is.On("DownloadAndSaveImage", sw.Svc.Ctx, logoImageURL).Return("logoImageID", nil)
+
+			// Run test and check expectations
+			packages, err := NewTrackerSource(i, withIndexLoader(il)).GetPackagesAvailable()
+			assert.NoError(t, err)
+			assert.Len(t, packages, 1)
+			il.AssertExpectations(t)
+			sw.AssertExpectations(t)
+		})
+	}
+
+	t.Run("error loading chart located in a different host", func(t *testing.T) {
+		t.Parallel()
+
+		// Setup services and expectations
+		sw := source.NewTestsServicesWrapper()
+		i := newInput(sw, "https://repo.url/charts")
+		il := newIndexLoader(i, "https://other.url/charts/pkg1-1.0.0.tgz")
+		reqChart, _ := httpw.NewRequest("GET", "https://other.url/charts/pkg1-1.0.0.tgz", nil)
+		reqChart.Header.Set("Accept-Encoding", "identity")
+		sw.Hc.On("Do", reqChart).Return(&http.Response{
+			Body:       io.NopCloser(strings.NewReader("")),
+			StatusCode: http.StatusUnauthorized,
+		}, nil)
+		expectedErr := "error preparing package: error loading chart (https://other.url/charts/pkg1-1.0.0.tgz): " +
+			"unexpected status code received: 401 " +
+			"(repository credentials not sent: chart not located in the origin of the repository url) " +
+			"(package: pkg1 version: 1.0.0)"
+		sw.Ec.On("Append", i.Repository.RepositoryID, expectedErr).Return()
+
+		// Run test and check expectations
+		packages, err := NewTrackerSource(i, withIndexLoader(il)).GetPackagesAvailable()
+		assert.NoError(t, err)
+		assert.Empty(t, packages)
+		il.AssertExpectations(t)
+		sw.AssertExpectations(t)
+	})
+
+	t.Run("chart located in a different registry (oci url in index file)", func(t *testing.T) {
+		t.Parallel()
+
+		// Setup services and expectations
+		sw := source.NewTestsServicesWrapper()
+		i := newInput(sw, "https://repo.url/charts")
+		il := newIndexLoader(i, "oci://registry/namespace/pkg1:1.0.0")
+		ref := "registry/namespace/pkg1:1.0.0"
+		data, _ := os.ReadFile("testdata/pkg1-1.0.0.tgz")
+		sw.Op.On("PullLayer", mock.Anything, ref, ChartContentLayerMediaType, "", "", int64(DefaultMaxChartArchiveSize)).
+			Return(ocispec.Descriptor{}, data, nil)
+		sw.Op.On("PullLayer", mock.Anything, ref, ChartProvenanceLayerMediaType, "", "", int64(maxProvenanceFileSize)).
+			Return(ocispec.Descriptor{}, nil, oci.ErrLayerNotFound)
+		sw.Sc.On("HasCosignSignature", i.Svc.Ctx, ref, "", "").Return(false, nil)
+		sw.Is.On("DownloadAndSaveImage", sw.Svc.Ctx, logoImageURL).Return("logoImageID", nil)
+
+		// Run test and check expectations
+		packages, err := NewTrackerSource(i, withIndexLoader(il)).GetPackagesAvailable()
+		assert.NoError(t, err)
+		assert.Len(t, packages, 1)
+		il.AssertExpectations(t)
+		sw.AssertExpectations(t)
+	})
+
+	t.Run("chart located in the repository (oci)", func(t *testing.T) {
+		t.Parallel()
+
+		// Setup services and expectations
+		sw := source.NewTestsServicesWrapper()
+		i := newInput(sw, "oci://registry/namespace/pkg1")
+		ref := "registry/namespace/pkg1:1.0.0"
+		tg := &oci.TagsGetterMock{}
+		tg.On("Tags", i.Svc.Ctx, i.Repository, true).Return([]string{"1.0.0"}, nil)
+		data, _ := os.ReadFile("testdata/pkg1-1.0.0.tgz")
+		sw.Op.On("PullLayer", mock.Anything, ref, ChartContentLayerMediaType, "user", "pass", int64(DefaultMaxChartArchiveSize)).
+			Return(ocispec.Descriptor{}, data, nil)
+		sw.Op.On("PullLayer", mock.Anything, ref, ChartProvenanceLayerMediaType, "user", "pass", int64(maxProvenanceFileSize)).
+			Return(ocispec.Descriptor{}, nil, oci.ErrLayerNotFound)
+		sw.Sc.On("HasCosignSignature", i.Svc.Ctx, ref, "user", "pass").Return(false, nil)
+		sw.Is.On("DownloadAndSaveImage", sw.Svc.Ctx, logoImageURL).Return("logoImageID", nil)
+
+		// Run test and check expectations
+		packages, err := NewTrackerSource(i, withOCITagsGetter(tg)).GetPackagesAvailable()
+		assert.NoError(t, err)
+		assert.Len(t, packages, 1)
+		tg.AssertExpectations(t)
+		sw.AssertExpectations(t)
+	})
+}
+
 func TestLoadChartArchiveChartSize(t *testing.T) {
 	t.Parallel()
 

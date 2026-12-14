@@ -546,7 +546,7 @@ select has_function('user_has_access_to_webhook');
 
 -- Check package categories exist
 select results_eq(
-    'select * from package_category',
+    'select * from package_category order by package_category_id',
     $$ values
         (1, 'ai-machine-learning', 'AI / Machine learning'),
         (2, 'database', 'Database'),
@@ -565,7 +565,7 @@ select results_eq(
 
 -- Check repository kinds exist
 select results_eq(
-    'select * from repository_kind',
+    'select * from repository_kind order by repository_kind_id',
     $$ values
         (0, 'Helm charts'),
         (1, 'Falco rules'),
@@ -602,7 +602,7 @@ select results_eq(
 
 -- Check event kinds exist
 select results_eq(
-    'select * from event_kind',
+    'select * from event_kind order by event_kind_id',
     $$ values
         (0, 'New package release'),
         (1, 'Security alert'),

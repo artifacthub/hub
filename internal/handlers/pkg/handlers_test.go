@@ -1984,28 +1984,130 @@ func TestGetChartArchive(t *testing.T) {
 	})
 
 	t.Run("chart archive returned successfully (http server, private repository)", func(t *testing.T) {
+		testCases := []struct {
+			desc            string
+			contentURL      string
+			credentialsSent bool
+		}{
+			{
+				desc:            "chart located in the same origin as the repository",
+				contentURL:      "https://repo2.url/p2.tgz",
+				credentialsSent: true,
+			},
+			{
+				desc:            "chart located in a different origin",
+				contentURL:      p2ContentURL,
+				credentialsSent: false,
+			},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				t.Parallel()
+
+				hw := newHandlersWrapper()
+				hw.pm.On("Get", ctx, getPkgInput).Return(&hub.Package{
+					ContentURL: tc.contentURL,
+					Repository: p2.Repository,
+				}, nil)
+				hw.rm.On("GetByID", ctx, p2.Repository.RepositoryID, true).Return(&hub.Repository{
+					URL:      p2.Repository.URL,
+					AuthUser: "user",
+					AuthPass: "pass",
+				}, nil)
+				tgzReq, _ := httpw.NewRequest("GET", tc.contentURL, nil)
+				tgzReq = tgzReq.WithContext(ctx)
+				if tc.credentialsSent {
+					tgzReq.SetBasicAuth("user", "pass")
+				}
+				tgzReq.Header.Set("Accept-Encoding", "identity")
+				f, _ := os.Open("testdata/pkg1-1.0.0.tgz")
+				hw.hc.On("Do", tgzReq).Return(&http.Response{
+					Body:       f,
+					StatusCode: http.StatusOK,
+				}, nil)
+				chrt, err := hw.h.getChartArchive(ctx, packageID, version)
+
+				assert.Equal(t, expectedChrt, chrt)
+				assert.NoError(t, err)
+				hw.assertExpectations(t)
+			})
+		}
+	})
+
+	t.Run("invalid content url", func(t *testing.T) {
 		t.Parallel()
 
 		hw := newHandlersWrapper()
-		hw.pm.On("Get", ctx, getPkgInput).Return(p2, nil)
-		hw.rm.On("GetByID", ctx, p2.Repository.RepositoryID, true).Return(&hub.Repository{
-			AuthUser: "user",
-			AuthPass: "pass",
-		}, nil)
-		tgzReq, _ := httpw.NewRequest("GET", p2ContentURL, nil)
-		tgzReq = tgzReq.WithContext(ctx)
-		tgzReq.SetBasicAuth("user", "pass")
-		tgzReq.Header.Set("Accept-Encoding", "identity")
-		f, _ := os.Open("testdata/pkg1-1.0.0.tgz")
-		hw.hc.On("Do", tgzReq).Return(&http.Response{
-			Body:       f,
-			StatusCode: http.StatusOK,
+		hw.pm.On("Get", ctx, getPkgInput).Return(&hub.Package{
+			ContentURL: ":::///",
+			Repository: p1.Repository,
 		}, nil)
 		chrt, err := hw.h.getChartArchive(ctx, packageID, version)
 
-		assert.Equal(t, expectedChrt, chrt)
-		assert.NoError(t, err)
+		assert.Error(t, err)
+		assert.Nil(t, chrt)
 		hw.assertExpectations(t)
+	})
+
+	t.Run("chart archive returned successfully (oci registry, private repository)", func(t *testing.T) {
+		testCases := []struct {
+			desc            string
+			contentURL      string
+			credentialsSent bool
+		}{
+			{
+				desc:            "chart located in the same origin as the repository",
+				contentURL:      "oci://registry.io/namespace/chart:1.0.0",
+				credentialsSent: true,
+			},
+			{
+				desc:            "chart located in a different origin",
+				contentURL:      "oci://other.io/namespace/chart:1.0.0",
+				credentialsSent: false,
+			},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				t.Parallel()
+
+				privateRepo := &hub.Repository{
+					RepositoryID: "repo4",
+					Kind:         hub.Helm,
+					URL:          "oci://registry.io/namespace/chart",
+					Private:      true,
+				}
+				hw := newHandlersWrapper()
+				hw.pm.On("Get", ctx, getPkgInput).Return(&hub.Package{
+					ContentURL: tc.contentURL,
+					Repository: privateRepo,
+				}, nil)
+				hw.rm.On("GetByID", ctx, privateRepo.RepositoryID, true).Return(&hub.Repository{
+					URL:      privateRepo.URL,
+					AuthUser: "user",
+					AuthPass: "pass",
+				}, nil)
+				var username, password string
+				if tc.credentialsSent {
+					username, password = "user", "pass"
+				}
+				layerData, _ := os.ReadFile("testdata/pkg1-1.0.0.tgz")
+				ref := strings.TrimPrefix(tc.contentURL, hub.RepositoryOCIPrefix)
+				hw.op.On(
+					"PullLayer",
+					ctx,
+					ref,
+					helm.ChartContentLayerMediaType,
+					username,
+					password,
+					int64(helm.DefaultMaxChartArchiveSize),
+				).Return(ocispec.Descriptor{}, layerData, nil)
+				chrt, err := hw.h.getChartArchive(ctx, packageID, version)
+
+				assert.Equal(t, expectedChrt, chrt)
+				assert.NoError(t, err)
+				hw.assertExpectations(t)
+			})
+		}
 	})
 
 	t.Run("chart archive returned successfully (oci registry)", func(t *testing.T) {

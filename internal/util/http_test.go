@@ -3,6 +3,8 @@ package util
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -160,4 +162,166 @@ func TestSetupDefaultTransports(t *testing.T) {
 	require.NoError(t, err)
 	resp.Body.Close()
 	assert.EqualValues(t, 1, hits.Load())
+}
+
+func TestCheckRedirect(t *testing.T) {
+	t.Parallel()
+
+	// Setup two servers that record if credentials were received in each
+	// path, redirecting the requests to the paths that have a location set.
+	// Both listen on the same host using different ports
+	var mu sync.Mutex
+	credentialsReceived := make(map[string]bool)
+	locations := make(map[string]string)
+	newServer := func(name string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _, ok := r.BasicAuth()
+			mu.Lock()
+			credentialsReceived[name+r.URL.Path] = ok
+			location := locations[name+r.URL.Path]
+			mu.Unlock()
+			if location != "" {
+				w.Header().Set("Location", location)
+				w.WriteHeader(http.StatusFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	origin := newServer("origin")
+	other := newServer("other")
+	redirect := func(key, location string) {
+		mu.Lock()
+		defer mu.Unlock()
+		locations[key] = location
+	}
+	get := func(t *testing.T, rawURL string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		require.NoError(t, err)
+		req.SetBasicAuth("user", "pass")
+		resp, err := SetupHTTPClient(false, HTTPClientDefaultTimeout).Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+	}
+	assertCredentials := func(t *testing.T, key string, expected bool) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		credentials, requested := credentialsReceived[key]
+		require.True(t, requested, "no request received: %s", key)
+		assert.Equal(t, expected, credentials, key)
+	}
+
+	t.Run("credentials kept when redirected to the same origin", func(t *testing.T) {
+		redirect("origin/same/start", origin.URL+"/same/end")
+		get(t, origin.URL+"/same/start")
+		assertCredentials(t, "origin/same/start", true)
+		assertCredentials(t, "origin/same/end", true)
+	})
+
+	t.Run("credentials removed when redirected to a different origin", func(t *testing.T) {
+		redirect("origin/cross/start", other.URL+"/cross/end")
+		get(t, origin.URL+"/cross/start")
+		assertCredentials(t, "origin/cross/start", true)
+		assertCredentials(t, "other/cross/end", false)
+	})
+
+	t.Run("credentials not sent again when redirected back to the original origin", func(t *testing.T) {
+		redirect("origin/back/start", other.URL+"/back/hop")
+		redirect("other/back/hop", origin.URL+"/back/end")
+		get(t, origin.URL+"/back/start")
+		assertCredentials(t, "origin/back/start", true)
+		assertCredentials(t, "other/back/hop", false)
+		assertCredentials(t, "origin/back/end", false)
+	})
+
+	t.Run("policy applied by restricted client", func(t *testing.T) {
+		client, ok := SetupHTTPClient(true, HTTPClientDefaultTimeout).(*http.Client)
+		require.True(t, ok)
+		require.NotNil(t, client.CheckRedirect)
+		initialReq, err := http.NewRequest(http.MethodGet, "https://repo.url/charts", nil)
+		require.NoError(t, err)
+		redirectReq, err := http.NewRequest(http.MethodGet, "https://sub.repo.url/charts", nil)
+		require.NoError(t, err)
+		redirectReq.SetBasicAuth("user", "pass")
+
+		require.NoError(t, client.CheckRedirect(redirectReq, []*http.Request{initialReq}))
+		assert.Empty(t, redirectReq.Header.Get("Authorization"))
+	})
+
+	t.Run("no previous requests", func(t *testing.T) {
+		req, err := http.NewRequest(http.MethodGet, origin.URL, nil)
+		require.NoError(t, err)
+		assert.NoError(t, CheckRedirect(req, nil))
+	})
+
+	t.Run("too many redirects", func(t *testing.T) {
+		req, err := http.NewRequest(http.MethodGet, origin.URL, nil)
+		require.NoError(t, err)
+		via := make([]*http.Request, maxRedirects)
+		for i := range via {
+			via[i] = req
+		}
+		assert.Error(t, CheckRedirect(req, via))
+		assert.NoError(t, CheckRedirect(req, via[:maxRedirects-1]))
+	})
+}
+
+func TestSameOrigin(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		a        string
+		b        string
+		expected bool
+	}{
+		{"https://repo.url/charts", "https://repo.url/charts/pkg1-1.0.0.tgz", true},
+		{"https://repo.url/charts", "https://repo.url/other", true},
+		{"https://repo.url", "https://repo.url:443/charts", true},
+		{"http://repo.url", "http://repo.url:80", true},
+		{"https://repo.url", "HTTPS://REPO.URL", true},
+		{"oci://registry/namespace/chart", "oci://registry/namespace/chart:1.0.0", true},
+		{"oci://registry:5000/namespace/chart", "oci://registry:5000/namespace/chart:1.0.0", true},
+		{"https://repo.url", "https://repo.url:", true},
+		{"https://repo.url", "https://other.url", false},
+		{"https://repo.url", "https://sub.repo.url", false},
+		{"https://sub.repo.url", "https://repo.url", false},
+		{"https://repo.url", "https://repo.url:8443", false},
+		{"https://repo.url", "http://repo.url", false},
+		{"https://registry", "oci://registry", false},
+		{"oci://registry", "oci://registry:443/namespace/chart", false},
+		{"https://repo.url", "/charts/pkg1-1.0.0.tgz", false},
+		{"https://repo.url", "//repo.url/charts/pkg1-1.0.0.tgz", false},
+		{"https://repo.url", "", false},
+		{"/charts", "/charts/pkg1-1.0.0.tgz", false},
+		{"//repo.url/charts", "//repo.url/charts/pkg1-1.0.0.tgz", false},
+		{"https:///charts", "https:///charts/pkg1-1.0.0.tgz", false},
+		{"https://[fe80::1%25eth0]", "https://[fe80::1%25eth0]/charts", true},
+		{"https://[fe80::1%25eth0]", "https://[fe80::1%25ETH0]", false},
+		{"https://[2001:db8::1]", "https://[2001:DB8::1]:443", true},
+		{"https://[::1]", "https://[::2]", false},
+		{"", "", false},
+		{"oci:registry/a", "oci:registry/b", false},
+		{"https://repo\u212a.url", "https://repok.url", false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.a+" "+tc.b, func(t *testing.T) {
+			t.Parallel()
+			a, err := url.Parse(tc.a)
+			require.NoError(t, err)
+			b, err := url.Parse(tc.b)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, SameOrigin(a, b))
+			assert.Equal(t, tc.expected, SameOrigin(b, a))
+		})
+	}
+
+	t.Run("nil urls", func(t *testing.T) {
+		t.Parallel()
+		u, _ := url.Parse("https://repo.url")
+		assert.False(t, SameOrigin(u, nil))
+		assert.False(t, SameOrigin(nil, u))
+		assert.False(t, SameOrigin(nil, nil))
+	})
 }

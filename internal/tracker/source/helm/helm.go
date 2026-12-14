@@ -71,6 +71,10 @@ const (
 	// Provisioning file signature
 	prov = "prov"
 
+	// credentialsNotSentMsg is added to the errors loading charts that were
+	// requested without the credentials of the repository.
+	credentialsNotSentMsg = "repository credentials not sent: chart not located in the origin of the repository url"
+
 	// DefaultMaxChartArchiveSize is the maximum size allowed for a chart
 	// archive when no other value has been configured.
 	DefaultMaxChartArchiveSize = 20 << 20
@@ -298,13 +302,15 @@ func (s *TrackerSource) preparePackage(chartVersion *helmrepo.ChartVersion) (*hu
 	bypassDigestCheck := s.i.Svc.Cfg.GetBool("tracker.bypassDigestCheck")
 	digest, ok := s.i.PackagesRegistered[pkg.BuildKey(p)]
 	if !ok || chartVersion.Digest != digest || bypassDigestCheck {
-		// Load chart from remote archive
+		// Load chart from remote archive. The repository credentials are only
+		// used when the chart is located in the same origin as the repository
+		authUser, authPass := repo.CredentialsFor(s.i.Repository, chartURL)
 		chrt, err := LoadChartArchive(
 			s.i.Svc.Ctx,
 			chartURL,
 			&LoadChartArchiveOptions{
-				AuthPass: s.i.Repository.AuthPass,
-				AuthUser: s.i.Repository.AuthUser,
+				AuthPass: authPass,
+				AuthUser: authUser,
 				Hc:       s.i.Svc.Hc,
 				Logger:   &s.i.Svc.Logger,
 				MaxSize:  s.maxChartArchiveSize,
@@ -312,7 +318,12 @@ func (s *TrackerSource) preparePackage(chartVersion *helmrepo.ChartVersion) (*hu
 			},
 		)
 		if err != nil {
-			return nil, fmt.Errorf("error loading chart (%s): %w", chartURL.String(), err)
+			err = fmt.Errorf("error loading chart (%s): %w", chartURL.String(), err)
+			hasCredentials := s.i.Repository.AuthUser != "" || s.i.Repository.AuthPass != ""
+			if hasCredentials && authUser == "" && authPass == "" {
+				err = fmt.Errorf("%w (%s)", err, credentialsNotSentMsg)
+			}
+			return nil, err
 		}
 		md := chrt.Metadata
 
@@ -334,7 +345,7 @@ func (s *TrackerSource) preparePackage(chartVersion *helmrepo.ChartVersion) (*hu
 
 		// Check if the chart version is signed
 		var signatures []string
-		hasProvenanceFile, err := s.chartHasProvenanceFile(chartURL)
+		hasProvenanceFile, err := s.chartHasProvenanceFile(chartURL, authUser, authPass)
 		if err != nil {
 			s.warn(md, fmt.Errorf("error checking provenance file: %w", err))
 		}
@@ -346,8 +357,8 @@ func (s *TrackerSource) preparePackage(chartVersion *helmrepo.ChartVersion) (*hu
 			hasCosignSignature, err := s.i.Svc.Sc.HasCosignSignature(
 				s.i.Svc.Ctx,
 				ref,
-				s.i.Repository.AuthUser,
-				s.i.Repository.AuthPass,
+				authUser,
+				authPass,
 			)
 			if err != nil {
 				s.warn(md, fmt.Errorf("error checking cosign signature: %w", err))
@@ -373,19 +384,28 @@ func (s *TrackerSource) preparePackage(chartVersion *helmrepo.ChartVersion) (*hu
 	return p, nil
 }
 
-// chartHasProvenanceFile checks if a chart version has a provenance file.
-func (s *TrackerSource) chartHasProvenanceFile(chartURL *url.URL) (bool, error) {
+// chartHasProvenanceFile checks if a chart version has a provenance file,
+// using the credentials provided to get it.
+func (s *TrackerSource) chartHasProvenanceFile(chartURL *url.URL, authUser, authPass string) (bool, error) {
 	var data []byte
 
 	switch chartURL.Scheme {
 	case "http", "https":
-		req, err := httpw.NewRequest("GET", chartURL.String()+".prov", nil)
+		// The provenance file is located next to the chart archive. Only the
+		// path of the chart url is modified to build its url, so that it
+		// always points to the same origin the credentials are meant for
+		provURL := *chartURL
+		provURL.Path += ".prov"
+		if provURL.RawPath != "" {
+			provURL.RawPath += ".prov"
+		}
+		req, err := httpw.NewRequest("GET", provURL.String(), nil)
 		if err != nil {
 			return false, err
 		}
 		req = req.WithContext(s.i.Svc.Ctx)
-		if s.i.Repository.AuthUser != "" || s.i.Repository.AuthPass != "" {
-			req.SetBasicAuth(s.i.Repository.AuthUser, s.i.Repository.AuthPass)
+		if authUser != "" || authPass != "" {
+			req.SetBasicAuth(authUser, authPass)
 		}
 		resp, err := s.i.Svc.Hc.Do(req)
 		if err != nil {
@@ -405,8 +425,8 @@ func (s *TrackerSource) chartHasProvenanceFile(chartURL *url.URL) (bool, error) 
 			s.i.Svc.Ctx,
 			strings.TrimPrefix(chartURL.String(), hub.RepositoryOCIPrefix),
 			ChartProvenanceLayerMediaType,
-			s.i.Repository.AuthUser,
-			s.i.Repository.AuthPass,
+			authUser,
+			authPass,
 			maxProvenanceFileSize,
 		)
 		if err != nil {
@@ -437,7 +457,9 @@ func (s *TrackerSource) warn(md *chart.Metadata, err error) {
 }
 
 // LoadChartArchiveOptions represents some options that can be provided to load
-// a chart archive from its remote location.
+// a chart archive from its remote location. The credentials provided are sent
+// to that location, so when they belong to a repository they must be obtained
+// using repo.CredentialsFor.
 type LoadChartArchiveOptions struct {
 	AuthPass string
 	AuthUser string

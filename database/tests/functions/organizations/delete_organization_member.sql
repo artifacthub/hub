@@ -39,6 +39,7 @@ select results_eq(
         select user_id
         from user__organization
         where organization_id = '00000000-0000-0000-0000-000000000001'
+        order by user_id
     $$,
     $$
         values

@@ -915,7 +915,7 @@ describe('Repository Modal - repositories section', () => {
               {
                 ...repoMock1,
                 displayName: 'Repo test1',
-                authUser: null,
+                authUser: '=',
                 authPass: '=',
               },
               undefined
@@ -971,6 +971,36 @@ describe('Repository Modal - repositories section', () => {
           });
 
           await waitFor(() => expect(onSuccessMock).toHaveBeenCalledTimes(1));
+        });
+
+        it.each([
+          { kindName: 'Kagent', kind: RepositoryKind.Kagent, url: 'http://test.repo' },
+          { kindName: 'Container', kind: RepositoryKind.Container, url: 'oci://registry.io/namespace/repo' },
+        ])('keeps the username and password stored in $kindName repositories', async ({ kind, url }) => {
+          Object.defineProperty(document, 'querySelector', {
+            value: () => ({
+              getAttribute: () => 'true',
+            }),
+            writable: true,
+          });
+
+          vi.mocked(API).checkAvailability.mockResolvedValue(true);
+          vi.mocked(API).updateRepository.mockResolvedValue(null);
+          render(<Modal {...defaultProps} repository={{ ...repoMock, kind, url, private: true }} />);
+
+          await userEvent.type(screen.getByRole('textbox', { name: 'Display name' }), '1');
+          await userEvent.click(screen.getByRole('button', { name: 'Update repository' }));
+
+          await waitFor(() => {
+            expect(API.updateRepository).toHaveBeenCalledTimes(1);
+          });
+          expect(vi.mocked(API).updateRepository.mock.calls[0][0]).toMatchObject({
+            kind,
+            url,
+            displayName: 'Repo test1',
+            authUser: '=',
+            authPass: '=',
+          });
         });
 
         describe('when the url is changed', () => {

@@ -53,7 +53,7 @@ const TransferRepositoryModal = (props: Props) => {
     try {
       await API.transferRepository({
         repositoryName: props.repository.name,
-        toOrgName: orgToTransfer,
+        toOrgName: selectedTransferOption === 'org' ? orgToTransfer : undefined,
         fromOrgName: organizationName,
       });
       if (!isUndefined(props.onSuccess)) {

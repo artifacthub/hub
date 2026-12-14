@@ -13,6 +13,7 @@ import (
 	"github.com/artifacthub/hub/internal/httpw"
 	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/limits"
+	"github.com/artifacthub/hub/internal/util"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/viper"
 	helmrepo "helm.sh/helm/v3/pkg/repo"
@@ -101,8 +102,9 @@ func downloadIndexFile(r *hub.Repository, maxSize int64) ([]byte, error) {
 	}
 	defer transport.CloseIdleConnections()
 	hc := &http.Client{
-		Timeout:   helmIndexTimeout,
-		Transport: transport,
+		CheckRedirect: util.CheckRedirect,
+		Timeout:       helmIndexTimeout,
+		Transport:     transport,
 	}
 	req, err := httpw.NewRequest(http.MethodGet, indexURL, nil)
 	if err != nil {
