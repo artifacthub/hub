@@ -2,8 +2,8 @@ apiVersion: v2
 name: artifact-hub
 description: Artifact Hub is a web-based application that enables finding, installing, and publishing Cloud Native packages.
 type: application
-version: 1.25.1-2
-appVersion: 1.25.0
+version: 1.26.0
+appVersion: 1.26.0
 kubeVersion: ">= 1.19.0-0"
 home: https://artifacthub.io
 icon: https://artifacthub.github.io/helm-charts/logo.png
@@ -50,43 +50,41 @@ dependencies:
 annotations:
   artifacthub.io/changes: |
     - kind: added
-      description: Support for more Git hosting services (Codeberg, Gitea, Gitee, SourceHut and self-hosted instances)
+      description: Options to set Helm index, chart archive and Git repository size limits (chart)
     - kind: added
-      description: Support for Git repositories urls under subgroups or custom paths
-    - kind: added
-      description: Trivy server preflight check and failures circuit breaker in scanner
-    - kind: added
-      description: Option to set extra annotations on db-migrator job (chart)
-    - kind: added
-      description: Option to set Trivy scan cache max size (chart)
-    - kind: added
-      description: Options to set Trivy liveness and readiness probes (chart)
+      description: Option to set scanner max report size (chart)
     - kind: changed
-      description: Leave snapshots pending when Trivy server is unavailable
+      description: Harden package views tracking
     - kind: changed
-      description: Clear Trivy scan cache on startup when Trivy version changes (chart)
+      description: Limit size of content read from remote sources and user-uploaded images
     - kind: changed
-      description: Limit the size of the files read from Git repositories
-    - kind: changed
-      description: Reject package names that could be used to build paths
+      description: Limit resources used to process repositories and scan images
     - kind: fixed
-      description: KubeArmor and Gatekeeper install instructions
+      description: Remove external $refs from values schema to support Helm v3.18.5+ (chart)
     - kind: fixed
-      description: Dead links in the docs
+      description: Handle empty and null YAML/JSON inputs in tracker
+    - kind: fixed
+      description: Repository modal dropping stored username in some kinds
+    - kind: fixed
+      description: Transfer modal sending a deselected organization
     - kind: security
-      description: Limit authentication attempts per account
+      description: Require addOrganizationRepository permission when transferring or claiming repositories into an organization
     - kind: security
-      description: Confine repository file reads to the clone
+      description: Bind private repository credentials to their url and remove them on ownership claims
+    - kind: security
+      description: Only send private repository credentials to the repository url origin
+    - kind: security
+      description: Do not expose webhook secrets or Referer header on cross-origin redirects
   artifacthub.io/containsSecurityUpdates: "true"
   artifacthub.io/images: |
     - name: db-migrator
-      image: artifacthub/db-migrator:v1.25.0
+      image: artifacthub/db-migrator:v1.26.0
     - name: hub
-      image: artifacthub/hub:v1.25.0
+      image: artifacthub/hub:v1.26.0
     - name: tracker
-      image: artifacthub/tracker:v1.25.0
+      image: artifacthub/tracker:v1.26.0
     - name: scanner
-      image: artifacthub/scanner:v1.25.0
+      image: artifacthub/scanner:v1.26.0
     - name: trivy
       image: aquasec/trivy:0.76.2
   artifacthub.io/links: |
