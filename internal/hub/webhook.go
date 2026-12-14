@@ -2,6 +2,10 @@ package hub
 
 import "context"
 
+// WebhookSecretHeader is the name of the header used to send the secret of a
+// webhook to its endpoint.
+const WebhookSecretHeader = "X-ArtifactHub-Secret" // #nosec G101 -- header name, not a credential
+
 // Webhook represents the configuration of a webhook where notifications will
 // be posted to.
 type Webhook struct {

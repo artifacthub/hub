@@ -179,7 +179,7 @@ func (w *Worker) deliverWebhookNotification(ctx context.Context, n *hub.Notifica
 		return err
 	}
 	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("X-ArtifactHub-Secret", n.Webhook.Secret)
+	req.Header.Set(hub.WebhookSecretHeader, n.Webhook.Secret)
 	resp, err := w.svc.HTTPClient.Do(req)
 	if err != nil {
 		return err

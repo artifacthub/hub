@@ -117,7 +117,8 @@ func SetupDefaultTransports(restricted bool) error {
 
 // SetupHTTPClient is a helper that returns an http client. If restricted is
 // set to true, the http client won't be able to make requests to a set of
-// restricted addresses.
+// restricted addresses. The client uses CheckRedirect as its redirect policy,
+// which requests carrying repository credentials or webhook secrets rely on.
 func SetupHTTPClient(restricted bool, timeout time.Duration) hub.HTTPClient {
 	if restricted {
 		return setupRestrictedHTTPClient(timeout)
@@ -156,12 +157,17 @@ func setupRestrictedHTTPClient(timeout time.Duration) hub.HTTPClient {
 	}
 }
 
-// CheckRedirect is a redirect policy for http clients that removes the
-// Authorization header set in the original request once a redirect leaves its
-// origin, so that credentials are not sent to a location they were not
-// provided for. The standard library keeps that header when redirecting to
-// the same host or any of its subdomains, regardless of the scheme and port
-// used.
+// CheckRedirect is a redirect policy for http clients that removes the headers
+// that may expose credentials once a redirect leaves the origin of the
+// original request, so that they are not sent to a location they were not
+// provided for. These are the headers removed, which the standard library
+// would send otherwise:
+//
+//   - Authorization: kept when redirecting to the same host or any of its
+//     subdomains, regardless of the scheme and port used.
+//   - The header used for webhook secrets: custom headers are always kept.
+//   - Referer: set to the url of the previous request, which may contain a
+//     token (as webhook urls often do), unless redirecting from https to http.
 func CheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) == 0 {
 		return nil
@@ -173,7 +179,14 @@ func CheckRedirect(req *http.Request, via []*http.Request) error {
 		return !SameOrigin(via[0].URL, r.URL)
 	}
 	if leftOrigin(req) || slices.ContainsFunc(via, leftOrigin) {
-		req.Header.Del("Authorization")
+		// Names are compared in their canonical form, as headers may have
+		// been set directly in the map using a different one
+		for name := range req.Header {
+			switch http.CanonicalHeaderKey(name) {
+			case "Authorization", "Referer", http.CanonicalHeaderKey(hub.WebhookSecretHeader):
+				delete(req.Header, name)
+			}
+		}
 	}
 	return nil
 }

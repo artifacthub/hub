@@ -1,14 +1,18 @@
 package util
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/artifacthub/hub/internal/hub"
 	"github.com/artifacthub/hub/internal/tests"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -167,22 +171,37 @@ func TestSetupDefaultTransports(t *testing.T) {
 func TestCheckRedirect(t *testing.T) {
 	t.Parallel()
 
-	// Setup two servers that record if credentials were received in each
-	// path, redirecting the requests to the paths that have a location set.
-	// Both listen on the same host using different ports
+	type requestReceived struct {
+		method        string
+		authorization bool
+		webhookSecret bool
+		referer       string
+	}
+	type redirection struct {
+		location string
+		status   int
+	}
+
+	// Setup two servers that record the requests received in each path,
+	// redirecting them when the path has a redirection set. Both listen on
+	// the same host using different ports
 	var mu sync.Mutex
-	credentialsReceived := make(map[string]bool)
-	locations := make(map[string]string)
+	requestsReceived := make(map[string]requestReceived)
+	redirections := make(map[string]redirection)
 	newServer := func(name string) *httptest.Server {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _, ok := r.BasicAuth()
 			mu.Lock()
-			credentialsReceived[name+r.URL.Path] = ok
-			location := locations[name+r.URL.Path]
+			requestsReceived[name+r.URL.Path] = requestReceived{
+				method:        r.Method,
+				authorization: len(r.Header.Values("Authorization")) > 0,
+				webhookSecret: len(r.Header.Values(hub.WebhookSecretHeader)) > 0,
+				referer:       r.Header.Get("Referer"),
+			}
+			rd, redirected := redirections[name+r.URL.Path]
 			mu.Unlock()
-			if location != "" {
-				w.Header().Set("Location", location)
-				w.WriteHeader(http.StatusFound)
+			if redirected {
+				w.Header().Set("Location", rd.location)
+				w.WriteHeader(rd.status)
 			}
 		}))
 		t.Cleanup(srv.Close)
@@ -190,50 +209,79 @@ func TestCheckRedirect(t *testing.T) {
 	}
 	origin := newServer("origin")
 	other := newServer("other")
-	redirect := func(key, location string) {
+	redirect := func(key, location string, status int) {
 		mu.Lock()
 		defer mu.Unlock()
-		locations[key] = location
+		redirections[key] = redirection{location, status}
 	}
-	get := func(t *testing.T, rawURL string) {
+	send := func(t *testing.T, method, rawURL string) {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		var body io.Reader
+		if method == http.MethodPost {
+			body = strings.NewReader("payload")
+		}
+		req, err := http.NewRequest(method, rawURL, body)
 		require.NoError(t, err)
 		req.SetBasicAuth("user", "pass")
+		req.Header.Set(hub.WebhookSecretHeader, "secret")
 		resp, err := SetupHTTPClient(false, HTTPClientDefaultTimeout).Do(req)
 		require.NoError(t, err)
 		resp.Body.Close()
 	}
-	assertCredentials := func(t *testing.T, key string, expected bool) {
+	assertRequest := func(t *testing.T, key, method string, credentials bool, referer string) {
 		t.Helper()
 		mu.Lock()
 		defer mu.Unlock()
-		credentials, requested := credentialsReceived[key]
+		received, requested := requestsReceived[key]
 		require.True(t, requested, "no request received: %s", key)
-		assert.Equal(t, expected, credentials, key)
+		assert.Equal(t, method, received.method, key)
+		assert.Equal(t, credentials, received.authorization, key)
+		assert.Equal(t, credentials, received.webhookSecret, key)
+		assert.Equal(t, referer, received.referer, key)
 	}
 
-	t.Run("credentials kept when redirected to the same origin", func(t *testing.T) {
-		redirect("origin/same/start", origin.URL+"/same/end")
-		get(t, origin.URL+"/same/start")
-		assertCredentials(t, "origin/same/start", true)
-		assertCredentials(t, "origin/same/end", true)
+	t.Run("credentials and referer only kept when redirected to the same origin", func(t *testing.T) {
+		testCases := []struct {
+			desc             string
+			method           string
+			status           int
+			destination      *httptest.Server
+			redirectedMethod string
+			kept             bool
+		}{
+			{"same origin, get", http.MethodGet, http.StatusFound, origin, http.MethodGet, true},
+			{"same origin, post", http.MethodPost, http.StatusTemporaryRedirect, origin, http.MethodPost, true},
+			{"different origin, get", http.MethodGet, http.StatusFound, other, http.MethodGet, false},
+			{"different origin, post (method changed)", http.MethodPost, http.StatusFound, other, http.MethodGet, false},
+			{"different origin, post", http.MethodPost, http.StatusTemporaryRedirect, other, http.MethodPost, false},
+		}
+		for i, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				destinationName := "origin"
+				if tc.destination == other {
+					destinationName = "other"
+				}
+				path := fmt.Sprintf("/single/%d", i)
+				startURL := origin.URL + path + "/start?token=secret"
+				var expectedReferer string
+				if tc.kept {
+					expectedReferer = startURL
+				}
+				redirect("origin"+path+"/start", tc.destination.URL+path+"/end", tc.status)
+				send(t, tc.method, startURL)
+				assertRequest(t, "origin"+path+"/start", tc.method, true, "")
+				assertRequest(t, destinationName+path+"/end", tc.redirectedMethod, tc.kept, expectedReferer)
+			})
+		}
 	})
 
-	t.Run("credentials removed when redirected to a different origin", func(t *testing.T) {
-		redirect("origin/cross/start", other.URL+"/cross/end")
-		get(t, origin.URL+"/cross/start")
-		assertCredentials(t, "origin/cross/start", true)
-		assertCredentials(t, "other/cross/end", false)
-	})
-
-	t.Run("credentials not sent again when redirected back to the original origin", func(t *testing.T) {
-		redirect("origin/back/start", other.URL+"/back/hop")
-		redirect("other/back/hop", origin.URL+"/back/end")
-		get(t, origin.URL+"/back/start")
-		assertCredentials(t, "origin/back/start", true)
-		assertCredentials(t, "other/back/hop", false)
-		assertCredentials(t, "origin/back/end", false)
+	t.Run("credentials and referer not sent again when redirected back to the original origin", func(t *testing.T) {
+		redirect("origin/back/start", other.URL+"/back/hop", http.StatusFound)
+		redirect("other/back/hop", origin.URL+"/back/end", http.StatusFound)
+		send(t, http.MethodGet, origin.URL+"/back/start?token=secret")
+		assertRequest(t, "origin/back/start", http.MethodGet, true, "")
+		assertRequest(t, "other/back/hop", http.MethodGet, false, "")
+		assertRequest(t, "origin/back/end", http.MethodGet, false, "")
 	})
 
 	t.Run("policy applied by restricted client", func(t *testing.T) {
@@ -245,9 +293,25 @@ func TestCheckRedirect(t *testing.T) {
 		redirectReq, err := http.NewRequest(http.MethodGet, "https://sub.repo.url/charts", nil)
 		require.NoError(t, err)
 		redirectReq.SetBasicAuth("user", "pass")
+		redirectReq.Header.Set(hub.WebhookSecretHeader, "secret")
+		redirectReq.Header.Set("Referer", "https://repo.url/charts")
 
 		require.NoError(t, client.CheckRedirect(redirectReq, []*http.Request{initialReq}))
-		assert.Empty(t, redirectReq.Header.Get("Authorization"))
+		assert.Empty(t, redirectReq.Header)
+	})
+
+	t.Run("headers set using non canonical names are removed", func(t *testing.T) {
+		initialReq, err := http.NewRequest(http.MethodGet, "https://repo.url/charts", nil)
+		require.NoError(t, err)
+		redirectReq, err := http.NewRequest(http.MethodGet, "https://other.url/charts", nil)
+		require.NoError(t, err)
+		redirectReq.Header["authorization"] = []string{"Basic dXNlcjpwYXNz"}
+		redirectReq.Header[hub.WebhookSecretHeader] = []string{"secret"}
+		redirectReq.Header["referer"] = []string{"https://repo.url/charts"}
+		redirectReq.Header.Set("Content-Type", "application/json")
+
+		require.NoError(t, CheckRedirect(redirectReq, []*http.Request{initialReq}))
+		assert.Equal(t, http.Header{"Content-Type": []string{"application/json"}}, redirectReq.Header)
 	})
 
 	t.Run("no previous requests", func(t *testing.T) {
