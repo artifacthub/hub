@@ -51,6 +51,8 @@ const RepositoryModal = (props: Props) => {
   const form = useRef<HTMLFormElement>(null);
   const nameInput = useRef<RefInputField>(null);
   const urlInput = useRef<RefInputField>(null);
+  const authUserInput = useRef<RefInputField>(null);
+  const authPassInput = useRef<RefInputField>(null);
   const [isSending, setIsSending] = useState(false);
   const [isValidated, setIsValidated] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -69,6 +71,7 @@ const RepositoryModal = (props: Props) => {
   // the form is rendered again after displaying the disable confirmation
   const [currentUrl, setCurrentUrl] = useState<string>(props.repository ? props.repository.url || '' : '');
   const [resetFields, setResetFields] = useState<boolean>(false);
+  const [keepFieldsVisible, setKeepFieldsVisible] = useState<boolean>(false);
   const [authUser, setAuthUser] = useState<string | null>(props.repository ? props.repository.authUser || null : null);
   const [authPass, setAuthPass] = useState<string | null>(props.repository ? props.repository.authPass || null : null);
 
@@ -99,27 +102,32 @@ const RepositoryModal = (props: Props) => {
     setIsValidInput(e.target.value === props.repository!.name);
   };
 
+  const allowPrivateRepositories: boolean = getMetaTag('allowPrivateRepositories', true);
+  const hasNewCredentials = Boolean(authUser || authPass);
+  const urlHasChanged = !isUndefined(props.repository) && currentUrl !== props.repository.url;
+  const showCredentialsInputs = resetFields || urlHasChanged || keepFieldsVisible;
+
   const onUrlInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     setUrlContainsTreeTxt(e.target.value.includes('/tree/'));
     setCurrentUrl(e.target.value);
-    // Credentials entered while the url was changed are not discarded if the
-    // original url is restored, they replace the ones stored
-    if (!isUndefined(props.repository) && e.target.value === props.repository.url && (authUser || authPass)) {
-      setResetFields(true);
+    // Keep the credential fields visible when the original url is restored
+    // with credentials entered (and collapse them when empty), without
+    // treating them as explicitly reset
+    if (!isUndefined(props.repository) && !resetFields && e.target.value === props.repository.url) {
+      setKeepFieldsVisible(hasNewCredentials);
     }
   };
 
-  const allowPrivateRepositories: boolean = getMetaTag('allowPrivateRepositories', true);
-
   // The credentials stored for a private repository are kept (they are not
-  // sent again) unless they have been reset or the url is not the one they
-  // were stored for, in which case they must be provided again. They are
-  // always kept when they cannot be edited.
-  const urlHasChanged = !isUndefined(props.repository) && currentUrl !== props.repository.url;
+  // sent again) unless they have been explicitly reset, the url is not the
+  // one they were stored for (in which case they must be provided again), or
+  // new credentials have been entered. They are always kept when they cannot
+  // be edited.
   const keepsStoredCredentials = (url: string): boolean => {
     if (isUndefined(props.repository) || props.repository.private !== true) return false;
     if (!allowPrivateRepositories) return true;
-    return !resetFields && url === props.repository.url;
+    if (resetFields || url !== props.repository.url) return false;
+    return !keepFieldsVisible || !hasNewCredentials;
   };
   const siteName = getMetaTag('siteName');
 
@@ -721,6 +729,7 @@ const RepositoryModal = (props: Props) => {
             return (
               <div className="row">
                 <InputField
+                  ref={authUserInput}
                   className="col-sm-12 col-md-6"
                   type="text"
                   label="Username"
@@ -731,6 +740,7 @@ const RepositoryModal = (props: Props) => {
                 />
 
                 <InputField
+                  ref={authPassInput}
                   className="col-sm-12 col-md-6"
                   type="password"
                   label="Password"
@@ -747,6 +757,7 @@ const RepositoryModal = (props: Props) => {
             return (
               <div>
                 <InputField
+                  ref={authPassInput}
                   type="text"
                   label="Authentication token"
                   name="authPass"
@@ -769,6 +780,60 @@ const RepositoryModal = (props: Props) => {
     setResetFields(true);
     setAuthPass(null);
     setAuthUser(null);
+    // InputField only reads value on mount, so mounted fields must be cleared explicitly
+    authUserInput.current?.reset();
+    authPassInput.current?.reset();
+  };
+
+  const renderCredentialsNotice = (): JSX.Element => {
+    const resetButton = (
+      <button
+        type="button"
+        className={`btn btn-link btn-sm p-0 m-0 text-primary fw-bold position-relative d-inline-block ${styles.btnInline}`}
+        onClick={resetAuthFields}
+        aria-label="Reset credentials"
+      >
+        reset them
+      </button>
+    );
+
+    let message: JSX.Element;
+    if (urlHasChanged) {
+      message = (
+        <>
+          This repository is private and its url has been changed, so its credentials must be provided again. They will
+          be removed if the fields below are left empty.
+        </>
+      );
+    } else if (resetFields) {
+      message = (
+        <>Current credentials will be removed when you update the repository. To replace them, enter new ones below.</>
+      );
+    } else if (keepFieldsVisible) {
+      message = (
+        <>
+          This repository is private and has some credentials set. Current credentials will be kept if nothing is
+          entered below; otherwise, they will be replaced in full with the values provided. To remove them, you can{' '}
+          {resetButton}.
+        </>
+      );
+    } else {
+      message = (
+        <>
+          This repository is private and has some credentials set. Current credentials cannot be viewed, but you can{' '}
+          {resetButton}.
+        </>
+      );
+    }
+
+    return (
+      <div className={`mt-1 ${showCredentialsInputs ? 'mb-3' : 'mb-4'}`}>
+        <div className={`fw-bold mb-2 ${styles.label}`}>Credentials</div>
+        <small>
+          <p className="mb-0 text-muted text-break">{message}</p>
+        </small>
+      </div>
+    );
   };
 
   const onAuthUserChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -1099,41 +1164,8 @@ const RepositoryModal = (props: Props) => {
               <>
                 {props.repository && props.repository.private ? (
                   <>
-                    {keepsStoredCredentials(currentUrl) ? (
-                      <div className="mt-1 mb-4">
-                        <div className={`fw-bold mb-2 ${styles.label}`}>Credentials</div>
-                        <small>
-                          <p className="mb-0 text-muted text-break">
-                            This repository is private and has some credentials set. Current credentials cannot be
-                            viewed, but you can{' '}
-                            <button
-                              type="button"
-                              className={`btn btn-link btn-sm p-0 m-0 text-primary fw-bold position-relative d-inline-block ${styles.btnInline}`}
-                              onClick={resetAuthFields}
-                              aria-label="Reset credentials"
-                            >
-                              reset them
-                            </button>
-                            .
-                          </p>
-                        </small>
-                      </div>
-                    ) : (
-                      <>
-                        {urlHasChanged && (
-                          <div className="mt-1 mb-3">
-                            <div className={`fw-bold mb-2 ${styles.label}`}>Credentials</div>
-                            <small>
-                              <p className="mb-0 text-muted text-break">
-                                This repository is private and its url has been changed, so its credentials must be
-                                provided again. They will be removed if the fields below are left empty.
-                              </p>
-                            </small>
-                          </div>
-                        )}
-                        {renderPrivateFields()}
-                      </>
-                    )}
+                    {renderCredentialsNotice()}
+                    {showCredentialsInputs && renderPrivateFields()}
                   </>
                 ) : (
                   <>{renderPrivateFields()}</>
