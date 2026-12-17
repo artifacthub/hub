@@ -5,13 +5,20 @@ on:
     branches:
       - master
 
-permissions: read-all
+permissions: {}
 
 jobs:
   fossa-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v5
-      - uses: fossas/fossa-action@main
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          api-key: ${{secrets.FOSSA_API_KEY}}
+          persist-credentials: false
+      - name: Run FOSSA scan
+        uses: fossas/fossa-action@742f42dbc8646caf28a19fe1ee9249ce6b402240 # main
+        with:
+          api-key: ${{ secrets.FOSSA_API_KEY }}
