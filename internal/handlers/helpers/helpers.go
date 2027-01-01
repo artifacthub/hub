@@ -47,7 +47,7 @@ func GetPagination(qs url.Values, defaultLimit, maxLimit int) (*hub.Pagination, 
 		if err != nil {
 			return nil, fmt.Errorf("invalid limit: %s", qs.Get("limit"))
 		}
-		if limit > maxLimit {
+		if limit <= 0 || limit > maxLimit {
 			return nil, fmt.Errorf("invalid limit: %s (max: %d)", qs.Get("limit"), maxLimit)
 		}
 	} else {
@@ -59,7 +59,7 @@ func GetPagination(qs url.Values, defaultLimit, maxLimit int) (*hub.Pagination, 
 	if qs.Get("offset") != "" {
 		var err error
 		offset, err = strconv.Atoi(qs.Get("offset"))
-		if err != nil {
+		if err != nil || offset < 0 {
 			return nil, fmt.Errorf("invalid offset: %s", qs.Get("offset"))
 		}
 	}

@@ -438,6 +438,9 @@ func TestSearch(t *testing.T) {
 			{"invalid limit", "limit=z"},
 			{"invalid limit", "limit=100"},
 			{"invalid offset", "offset=z"},
+			{"zero limit", "limit=0"},
+			{"negative limit", "limit=-1"},
+			{"negative offset", "offset=-1"},
 			{"invalid kind", "kind=z"},
 			{"invalid kind (one of them)", "kind=0&kind=z"},
 		}

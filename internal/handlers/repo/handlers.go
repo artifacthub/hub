@@ -205,7 +205,7 @@ func buildSearchInput(qs url.Values) (*hub.SearchRepositoryInput, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid limit: %s", qs.Get("limit"))
 		}
-		if limit > searchMaxLimit {
+		if limit <= 0 || limit > searchMaxLimit {
 			return nil, fmt.Errorf("invalid limit: %s (max: %d)", qs.Get("limit"), searchMaxLimit)
 		}
 	} else {
@@ -217,7 +217,7 @@ func buildSearchInput(qs url.Values) (*hub.SearchRepositoryInput, error) {
 	if qs.Get("offset") != "" {
 		var err error
 		offset, err = strconv.Atoi(qs.Get("offset"))
-		if err != nil {
+		if err != nil || offset < 0 {
 			return nil, fmt.Errorf("invalid offset: %s", qs.Get("offset"))
 		}
 	}

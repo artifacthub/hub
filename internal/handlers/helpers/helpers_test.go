@@ -63,6 +63,33 @@ func TestGetPagination(t *testing.T) {
 		},
 		{
 			map[string][]string{
+				"limit": {"0"},
+			},
+			5,
+			10,
+			nil,
+			errors.New("invalid limit"),
+		},
+		{
+			map[string][]string{
+				"limit": {"-1"},
+			},
+			5,
+			10,
+			nil,
+			errors.New("invalid limit"),
+		},
+		{
+			map[string][]string{
+				"offset": {"-1"},
+			},
+			5,
+			10,
+			nil,
+			errors.New("invalid offset"),
+		},
+		{
+			map[string][]string{
 				"limit": {"20"},
 			},
 			5,
